@@ -30,8 +30,7 @@ BUNDLED_DIRS = (
 )
 FETCH_TIMEOUT = 4
 FAILURE_TTL = 6 * 3600
-PLACEHOLDER_HEADERS = {
-    "Cache-Control": "public, max-age=86400",
+SVG_IMAGE_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
     "X-Content-Type-Options": "nosniff",
 }
@@ -50,7 +49,9 @@ def _favicon_client() -> httpx.Client:
 
 
 def _fetch_favicon(domain: str) -> bytes:
-    resp = _favicon_client().get(f"https://www.google.com/s2/favicons?domain={domain}&sz=64")
+    resp = _favicon_client().get(
+        "https://www.google.com/s2/favicons", params={"domain": domain, "sz": 128}
+    )
     resp.raise_for_status()
     return resp.content
 
@@ -283,7 +284,7 @@ def delete_library_item(item_id: int, user: User = Depends(get_current_user), db
 
 @router.get("/library/{slug}")
 def library_icon(slug: str):
-    """返回商家图标：自定义地址 → 本地缓存 → 镜像内置图标 → 联网下载；失败返回可缓存的首字母占位图。"""
+    """返回商家图标：自定义地址 → 内置品牌图标 → 本地缓存 → 联网下载。"""
     safe = re.sub(r"[^A-Za-z0-9_.\-]", "", slug)
     if not safe.endswith(".png"):
         safe += ".png"
@@ -303,10 +304,18 @@ def library_icon(slug: str):
     ):
         return RedirectResponse(db_row.icon_url)
 
-    for directory in (LIBRARY_DIR, *BUNDLED_DIRS):
+    vector = safe.removesuffix(".png") + ".svg"
+    for directory in BUNDLED_DIRS:
+        found = _contained(directory, vector)
+        if found:
+            return FileResponse(found, media_type="image/svg+xml", headers=SVG_IMAGE_HEADERS)
         found = _contained(directory, safe)
         if found:
             return FileResponse(found)
+
+    cached = _contained(LIBRARY_DIR, safe)
+    if cached:
+        return FileResponse(cached)
 
     domain = (db_row.domain if db_row else None) or icon_library.domain_for_slug(safe)
     if not domain:
@@ -319,7 +328,7 @@ def library_icon(slug: str):
     placeholder = Response(
         content=placeholder_svg(display_name),
         media_type="image/svg+xml",
-        headers=PLACEHOLDER_HEADERS,
+        headers={**SVG_IMAGE_HEADERS, "Cache-Control": "public, max-age=86400"},
     )
 
     failed_at = _failed.get(safe)
