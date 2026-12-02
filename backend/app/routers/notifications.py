@@ -50,12 +50,15 @@ def test_notify(payload: NotifyTestIn, user: User = Depends(get_current_user)):
         raise HTTPException(400, f"未知渠道：{payload.channel}")
     conf = (payload.config or {}) or notify.load_config(user).get(payload.channel, {})
     subject = "省心订阅 EasySub · 测试通知"
-    text = (
-        "✅ *连接成功！*\n\n这是一条来自 *省心订阅 EasySub* 的测试通知。\n"
+    template = (
+        "✅ {bold}连接成功！{bold}\n\n这是一条来自 {bold}省心订阅 EasySub{bold} 的测试通知。\n"
         "之后订阅快到期时，我会通过该渠道带上完整信息提前提醒你 🎉"
     )
     try:
-        notify.send_one(payload.channel, conf, subject, text)
+        notify.send_one(
+            payload.channel, conf, subject, template.format(bold="*"),
+            text_wecom_md=template.format(bold="**"),
+        )
     except Exception as e:  # noqa: BLE001
         safe_err = notify.redact_error(e, conf)
         activity.log("notify.test", f"{payload.channel} 测试发送失败：{safe_err}", user=user, level="error")

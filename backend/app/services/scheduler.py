@@ -3,10 +3,12 @@ from datetime import date, datetime, time, timedelta, timezone
 from functools import wraps
 from threading import RLock
 from types import SimpleNamespace
+from urllib.parse import quote
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app import activity, database
 from app.billing import add_cycle
@@ -162,6 +164,7 @@ def _send_event(
     on_day: date | None = None,
     check_legacy: bool = False,
     retry_only: bool = False,
+    text_wecom_md: str | None = None,
 ) -> tuple[int, int]:
     """按渠道记录通知结果，仅发送尚未成功的渠道；失败渠道按指数退避重试，绝不重复发送已成功渠道。"""
     now_utc = datetime.now(timezone.utc)
@@ -223,7 +226,7 @@ def _send_event(
         return 0, 0
 
     results = notify.dispatch(
-        user, subject, body, text_md=text_md, only_channels=pending
+        user, subject, body, text_md=text_md, only_channels=pending, text_wecom_md=text_wecom_md
     )
     ok_ch: list[str] = []
     err_list: list[str] = []
@@ -304,17 +307,17 @@ def run_auto_renewals(today: date | None = None) -> dict:
         return {"renewed": 0, "skipped": "数据库未配置"}
 
     today = today or date.today()
-    renewed: list[tuple[str, date, date, int, str, object]] = []
+    renewed: dict[int, tuple[SimpleNamespace, list[notify.AutoRenewalChange]]] = {}
     db = database.SessionLocal()
     try:
         subs = db.scalars(
-            select(Subscription).where(
+            select(Subscription).options(selectinload(Subscription.category)).where(
                 Subscription.is_active.is_(True),
                 Subscription.auto_renew.is_(True),
                 Subscription.billing_type == "recurring",
                 Subscription.next_renewal_date.is_not(None),
                 Subscription.next_renewal_date <= today,
-            )
+            ).order_by(Subscription.user_id, Subscription.id)
         ).all()
         for sub in subs:
             old_due = sub.next_renewal_date
@@ -331,17 +334,24 @@ def run_auto_renewals(today: date | None = None) -> dict:
                 raise RuntimeError(f"自动续费日期推进超出安全上限：订阅 {sub.id}")
 
             sub.next_renewal_date = next_due
-            user = db.get(User, sub.user_id)
-            if user:
-                # 保存通知配置快照，数据库会话在发送前关闭。
-                renewed.append((
-                    sub.name, old_due, next_due, user.id, user.username,
-                    SimpleNamespace(
-                        id=user.id, username=user.username,
-                        notify_config=notify.load_config(user),
-                        notify_settings=dict(user.notify_settings or {}),
-                    ),
-                ))
+            if sub.user_id not in renewed:
+                user = db.get(User, sub.user_id)
+                if user is None:
+                    continue
+                # 每位用户只读取一次通知配置，提交并关闭会话后再发送。
+                renewed[user.id] = (SimpleNamespace(
+                    id=user.id, username=user.username,
+                    notify_config=notify.load_config(user),
+                    notify_settings=dict(user.notify_settings or {}),
+                ), [])
+            category = sub.category
+            if category is not None and not (category.is_system or category.user_id == sub.user_id):
+                category = None
+            renewed[sub.user_id][1].append(notify.AutoRenewalChange(
+                name=sub.name, old_due=old_due, next_due=next_due,
+                category_id=category.id if category else None,
+                category_name=category.name if category else "未分类",
+            ))
         db.commit()
     except Exception:
         db.rollback()
@@ -350,23 +360,24 @@ def run_auto_renewals(today: date | None = None) -> dict:
         db.close()
 
     # 自动续费是账期记录更新，不伪造实际付款日期；单独写活动日志以便审计。
-    for name, old_due, next_due, user_id, username, user in renewed:
-        activity.log(
-            "subscription.auto_renew",
-            f"自动续费记录「{name}」：下次续费 {old_due} -> {next_due}",
-            user=SimpleNamespace(id=user_id, username=username),
-        )
-        results = notify.dispatch_renewal_notice(
-            user, name, today, next_due, automatic=True
-        )
+    for user, changes in renewed.values():
+        for change in changes:
+            activity.log(
+                "subscription.auto_renew",
+                f"自动续费记录「{change.name}」：下次续费 {change.old_due} -> {change.next_due}",
+                user=user,
+            )
+        results = notify.dispatch_auto_renewal_summary(user, today, changes)
         failed = [r for r in results if not r.get("ok")]
         if failed:
             activity.log(
                 "notify.renewal",
-                f"自动续费通知发送失败：{'; '.join(r.get('error', '') for r in failed)}",
-                user=SimpleNamespace(id=user_id, username=username), level="warn",
+                "自动续费通知发送失败：" + "; ".join(
+                    f"{r['channel']} 第 {r['part']} 条：{r['error']}" for r in failed
+                ),
+                user=user, level="warn",
             )
-    return {"renewed": len(renewed)}
+    return {"renewed": sum(len(changes) for _, changes in renewed.values())}
 
 
 @_serialized
@@ -413,7 +424,7 @@ def run_reminder_scan(
                 if not should_send:
                     continue
                 label = _rule_label(rule)
-                text_md = _build_text(db, sub, user, days_left, reminder_label=label)
+                text_md, text_wecom_md = _build_reminder_texts(db, sub, user, days_left, reminder_label=label)
                 subject = f"续费提醒：{sub.name}"
                 days_code = rule["value"] if rule["timing"] == "before" and unit == "day" else 0
                 ok, err = _send_event(
@@ -429,6 +440,7 @@ def run_reminder_scan(
                     on_day=today,
                     check_legacy=(unit == "day" and rule["timing"] in {"before", "due"}),
                     retry_only=retry_only,
+                    text_wecom_md=text_wecom_md,
                 )
                 sent += ok
                 failed += err
@@ -566,30 +578,40 @@ def run_weekly_digest() -> dict:
             overdue = [s for s in subs if (s.next_renewal_date - today).days < 0]
             if not upcoming and not overdue:
                 continue
-            lines = ["📅 *本周订阅汇总*", ""]
-            if overdue:
-                lines.append(f"⚠️ 已过期 {len(overdue)} 项：")
-                for s in overdue[:10]:
-                    lines.append(f"· {_escape_md(s.name)}（{s.next_renewal_date}）")
-                lines.append("")
-            if upcoming:
-                lines.append(f"🔔 未来 30 天将续费 {len(upcoming)} 项：")
-                for s in upcoming[:15]:
-                    dleft = (s.next_renewal_date - today).days
-                    lines.append(f"· {_escape_md(s.name)} — {s.next_renewal_date}（{dleft} 天，{s.amount:.2f} {s.currency}）")
-            text_md = "\n".join(lines)
-            notify.dispatch(user, "本周订阅汇总", _strip_md_local(text_md), text_md=text_md, event="digest")
+            text_md = _build_digest_text(overdue, upcoming, today)
+            notify.dispatch(
+                user, "本周订阅汇总", notify._strip_md(text_md), text_md=text_md, event="digest",
+                text_wecom_md=_build_digest_text(overdue, upcoming, today, wecom=True),
+            )
             sent += 1
     finally:
         db.close()
     return {"sent": sent}
 
 
-def _strip_md_local(text: str) -> str:
-    return notify._strip_md(text)
+def _build_digest_text(
+    overdue: list[Subscription], upcoming: list[Subscription], today: date, *, wecom: bool = False,
+) -> str:
+    mark = "**" if wecom else "*"
+    escape = notify.escape_wecom_markdown if wecom else _escape_md
+    lines = [f"📅 {mark}本周订阅汇总{mark}", ""]
+    if overdue:
+        lines.append(f"⚠️ 已过期 {len(overdue)} 项：")
+        for sub in overdue[:10]:
+            lines.append(f"· {escape(sub.name)}（{sub.next_renewal_date}）")
+        lines.append("")
+    if upcoming:
+        lines.append(f"🔔 未来 30 天将续费 {len(upcoming)} 项：")
+        for sub in upcoming[:15]:
+            days_left = (sub.next_renewal_date - today).days
+            lines.append(
+                f"· {escape(sub.name)} — {sub.next_renewal_date}"
+                f"（{days_left} 天，{sub.amount:.2f} {sub.currency}）"
+            )
+    return "\n".join(lines)
 
 
-_CYCLE_CN = {"day": "天", "week": "周", "month": "个月", "year": "年"}
+_CYCLE_CN = {"day": "天", "week": "周", "month": "月", "year": "年"}
 
 
 def _escape_md(text: str) -> str:
@@ -601,61 +623,76 @@ def _escape_md(text: str) -> str:
     return text
 
 
-def _build_text(
+def _build_reminder_texts(
     db, sub: Subscription, user: User, days_left: int, reminder_label: str | None = None
-) -> str:
-    """构造一条信息完整、措辞友好的续费提醒。"""
+) -> tuple[str, str]:
+    """共用续费数据，生成适合 Telegram 和企业微信的 Markdown。"""
     amount = f"{sub.amount:.2f} {sub.currency}"
     in_base = exchange.convert(db, sub.amount, sub.currency, user.base_currency)
     base_str = ""
     if abs(in_base - sub.amount) > 1e-6 or sub.currency != user.base_currency:
         base_str = f"（≈ {in_base:.2f} {user.base_currency}）"
 
-    if days_left < 0:
-        when = f"⚠️ *已逾期 {-days_left} 天*"
-        head = f"🔔 *续费提醒*｜已逾期 {-days_left} 天"
-    elif days_left == 0:
-        when = "⚠️ *今天到期*"
-        head = "🔔 *续费提醒*｜今天就到期啦"
-    else:
-        when = f"还有 *{days_left}* 天"
-        head = f"🔔 *续费提醒*｜还有 {days_left} 天到期"
-
     # 关联信息
     cat = db.get(Category, sub.category_id) if sub.category_id else None
     pm = db.get(PaymentMethod, sub.payment_method_id) if sub.payment_method_id else None
-    unit = _CYCLE_CN.get(sub.cycle, sub.cycle)
-    cycle_str = f"每 {sub.cycle_count} {unit}" if (sub.cycle_count or 1) > 1 else f"每{unit}"
+    cycle_label = _CYCLE_CN.get(sub.cycle, sub.cycle)
+    if (sub.cycle_count or 1) > 1:
+        unit = "个月" if sub.cycle == "month" else cycle_label
+        cycle_label = f"{sub.cycle_count} {unit}"
 
-    lines = [head, ""]
-    title = _escape_md(sub.name)
-    if sub.plan:
-        title += f"（{_escape_md(sub.plan)}）"
-    lines.append(f"📦 项目：*{title}*")
-    if cat:
-        lines.append(f"🗂️ 分类：{_escape_md(cat.name)}")
-    lines.append(f"📅 到期：*{sub.next_renewal_date}*（{when}）")
-    if reminder_label:
-        lines.append(f"⏰ 规则：{reminder_label}")
-    lines.append(f"💰 金额：*{amount}*{base_str} · {cycle_str}")
-    if pm:
-        lines.append(f"💳 付款：{_escape_md(pm.name)}")
-    lines.append(f"🔁 自动续费：{'开' if sub.auto_renew else '关'}")
-    if sub.family_members:
-        lines.append(f"👨‍👩‍👧 家庭成员：{_escape_md('、'.join(sub.family_members))}")
-    if sub.remark:
-        lines.append(f"📝 备注：{_escape_md(sub.remark)}")
-    if sub.url:
-        lines.append(f"🔗 官网：{sub.url}")
-
-    lines.append("")
     if days_left < 0:
-        lines.append("👉 该项目仍未续费，请尽快处理，恢复服务或避免账号失效。")
+        ending = "👉 该项目仍未续费，请尽快处理，恢复服务或避免账号失效。"
     elif days_left == 0:
-        lines.append("👉 别忘了今天处理一下，保号 / 续费就万无一失～")
+        ending = "👉 别忘了今天处理一下，保号 / 续费就万无一失～"
     else:
-        lines.append("👉 早点安排续费，省心又安心，避免到期失效～")
-    return "\n".join(lines)
+        ending = "👉 早点安排续费，省心又安心，避免到期失效～"
+
+    def render(*, wecom: bool = False) -> str:
+        mark = "**" if wecom else "*"
+        escape = notify.escape_wecom_markdown if wecom else _escape_md
+        if days_left < 0:
+            when = f"⚠️ {mark}已逾期 {-days_left} 天{mark}"
+            summary = f"已逾期 {-days_left} 天"
+        elif days_left == 0:
+            when = f"⚠️ {mark}今天到期{mark}"
+            summary = "今天就到期啦"
+        else:
+            when = f"还有 {mark}{days_left}{mark} 天"
+            summary = f"还有 {days_left} 天到期"
+        lines = [f"🔔 {mark}续费提醒{mark}｜{summary}", ""]
+
+        title = escape(sub.name)
+        if sub.plan:
+            title += f"（{escape(sub.plan)}）"
+        if wecom:
+            title = " ".join(title.splitlines())
+        lines.append(f"📦 项目：{mark}{title}{mark}")
+        if cat:
+            lines.append(f"🗂️ 分类：{escape(cat.name)}")
+        lines.append(f"📅 到期：{mark}{sub.next_renewal_date}{mark}（{when}）")
+        if reminder_label:
+            lines.append(f"⏰ 规则：{reminder_label}")
+        lines.append(f"💰 金额：{mark}{amount}{mark}{base_str} / {cycle_label}")
+        if pm:
+            lines.append(f"💳 付款：{escape(pm.name)}")
+        lines.append(f"🔁 自动续费：{'已启用' if sub.auto_renew else '未启用'}")
+        if sub.family_members:
+            lines.append(f"👨‍👩‍👧 家庭成员：{escape('、'.join(sub.family_members))}")
+        if sub.remark:
+            lines.append(f"📝 备注：{escape(sub.remark)}")
+        if sub.url:
+            website = sub.url
+            if wecom:
+                if website.lower().startswith(("https://", "http://")):
+                    target = quote(website, safe=":/?#[]@!$&'*+,;=-._~%")
+                    website = f"[打开官网]({target})"
+                else:
+                    website = escape(website)
+            lines.append(f"🔗 官网：{website}")
+        return "\n".join([*lines, "", ending])
+
+    return render(), render(wecom=True)
 
 
 def start_scheduler() -> None:

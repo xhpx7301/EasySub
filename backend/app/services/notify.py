@@ -21,12 +21,21 @@ import smtplib
 import ssl
 import time
 import urllib.parse
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import date
 from email.message import EmailMessage
 
 import httpx
 
 from app import crypto
 from app.services import telegram
+
+_WECOM_TEXT_LIMIT = 2048
+_WECOM_APP_MARKDOWN_LIMIT = 2048
+_WECOM_ROBOT_MARKDOWN_LIMIT = 4096
+_WECOM_CARD_DESCRIPTION_LIMIT = 512
+_DISCORD_CONTENT_LIMIT = 1900
 
 # 各渠道需加密存储的敏感字段
 _SECRET_FIELDS = {
@@ -123,6 +132,11 @@ def _strip_md(text: str) -> str:
         return ""
     text = text.replace("\\*", "*").replace("\\_", "_").replace("\\`", "`").replace("\\[", "[")
     return re.sub(r"[*_`]", "", text)
+
+
+def escape_wecom_markdown(text: str) -> str:
+    """转义用户内容中的 Markdown 标记，供企业微信自建应用使用。"""
+    return re.sub(r"([\\*_`\[\]<>#])", r"\\\1", text)
 
 
 def _split(csv: str) -> list[str]:
@@ -405,21 +419,46 @@ def wecom_agent_info(conf: dict) -> dict:
     raise RuntimeError("企业微信读取应用失败：access_token 反复失效")
 
 
+def _uses_wecom_app_markdown(conf: dict) -> bool:
+    return conf.get("mode") == "app" and (conf.get("msg_type") or "").strip() == "markdown"
+
+
+def _truncate_wecom_app_markdown(text: str) -> str:
+    """在完整行后截断，保留已生成的加粗和链接标记。"""
+    limit = _WECOM_APP_MARKDOWN_LIMIT
+    if len(text.encode("utf-8")) <= limit:
+        return text
+    suffix = "\n…"
+    remaining = limit - len(suffix.encode("utf-8"))
+    lines = []
+    for line in text.split("\n"):
+        size = len(line.encode("utf-8")) + (1 if lines else 0)
+        if size > remaining:
+            break
+        lines.append(line)
+        remaining -= size
+    body = "\n".join(lines).rstrip()
+    return body + suffix if body else "…"
+
+
 def _wecom_payload(conf: dict, subject: str, text: str) -> dict:
     """按消息类型构造消息体（text / markdown / textcard）。"""
     msg_type = (conf.get("msg_type") or "text").strip()
+    if _uses_wecom_app_markdown(conf):
+        return {"msgtype": "markdown", "markdown": {"content": _truncate_wecom_app_markdown(text)}}
+
     body_text = f"{subject}\n\n{text}" if subject else text
     if msg_type == "markdown":
         return {"msgtype": "markdown",
-                "markdown": {"content": _trunc_bytes(body_text, 4096)}}
+                "markdown": {"content": _trunc_bytes(body_text, _WECOM_ROBOT_MARKDOWN_LIMIT)}}
     if msg_type == "textcard":
         return {"msgtype": "textcard", "textcard": {
             "title": _trunc_bytes(subject or "省心订阅 EasySub", 128),
-            "description": _trunc_bytes(text, 512),
+            "description": _trunc_bytes(text, _WECOM_CARD_DESCRIPTION_LIMIT),
             "url": conf.get("card_url") or "https://github.com/suyijun8182/easysub",
             "btntxt": "查看详情",
         }}
-    return {"msgtype": "text", "text": {"content": _trunc_bytes(body_text, 2048)}}
+    return {"msgtype": "text", "text": {"content": _trunc_bytes(body_text, _WECOM_TEXT_LIMIT)}}
 
 
 def _send_wecom_robot(conf: dict, subject: str, text: str) -> None:
@@ -429,8 +468,7 @@ def _send_wecom_robot(conf: dict, subject: str, text: str) -> None:
         raise RuntimeError("企业微信未配置群机器人 Webhook")
     payload = _wecom_payload(conf, subject, text)
     if payload["msgtype"] == "textcard":  # 群机器人不支持 textcard，降级为 text
-        payload = {"msgtype": "text",
-                   "text": {"content": _trunc_bytes(f"{subject}\n\n{text}" if subject else text, 2048)}}
+        payload = _wecom_payload({**conf, "msg_type": "text"}, subject, text)
     with httpx.Client(timeout=15) as c:
         r = c.post(url, json=payload)
         r.raise_for_status()
@@ -517,7 +555,7 @@ def _send_discord(conf: dict, subject: str, text: str) -> None:
         raise RuntimeError("Discord 未配置 Webhook URL")
     content = f"**{subject}**\n{text}" if subject else text
     with httpx.Client(timeout=15) as c:
-        c.post(url, json={"content": content[:1900]}).raise_for_status()
+        c.post(url, json={"content": content[:_DISCORD_CONTENT_LIMIT]}).raise_for_status()
 
 
 def _send_slack(conf: dict, subject: str, text: str) -> None:
@@ -571,13 +609,29 @@ _SENDERS = {
 }
 
 
-def send_one(channel: str, conf: dict, subject: str, text: str) -> None:
+def _notification_body(
+    channel: str, conf: dict, subject: str, text_plain: str,
+    text_md: str | None, text_wecom_md: str | None,
+) -> str:
+    if channel == "telegram":
+        return text_md or text_plain
+    if channel == "wecom" and _uses_wecom_app_markdown(conf):
+        if text_wecom_md:
+            return text_wecom_md
+        body = escape_wecom_markdown(text_plain)
+        title = escape_wecom_markdown(" ".join(subject.splitlines()))
+        return f"**{title}**\n\n{body}" if title else body
+    return text_plain
+
+
+def send_one(
+    channel: str, conf: dict, subject: str, text: str, *, text_wecom_md: str | None = None,
+) -> None:
     """按单个渠道配置发送（供测试按钮使用）。失败抛异常。"""
     fn = _SENDERS.get(channel)
     if not fn:
         raise RuntimeError(f"未知渠道：{channel}")
-    # 非 Telegram 渠道用纯文本
-    body = text if channel == "telegram" else _strip_md(text)
+    body = _notification_body(channel, conf, subject, _strip_md(text), text, text_wecom_md)
     fn(conf, subject, body)
 
 
@@ -593,6 +647,129 @@ def in_quiet_hours(user) -> bool:
     return now >= q1 or now < q2  # 跨午夜窗口
 
 
+@dataclass(frozen=True)
+class AutoRenewalChange:
+    name: str
+    old_due: date
+    next_due: date
+    category_id: int | None
+    category_name: str
+
+
+def _escape_telegram_markdown(text: str) -> str:
+    return re.sub(r"([_*`\[])", r"\\\1", text)
+
+
+def _utf8_size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _utf16_size(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _renewal_summary_budget(channel: str, conf: dict, subject: str) -> tuple[int | None, Callable[[str], int]]:
+    if channel == "telegram":
+        return 4096, _utf16_size
+    if channel == "discord":
+        return _DISCORD_CONTENT_LIMIT - _utf16_size(f"**{subject}**\n"), _utf16_size
+    if channel == "wecom":
+        msg_type = (conf.get("msg_type") or "text").strip()
+        if _uses_wecom_app_markdown(conf):
+            return _WECOM_APP_MARKDOWN_LIMIT, _utf8_size
+        if conf.get("mode") == "app" and msg_type == "textcard":
+            return _WECOM_CARD_DESCRIPTION_LIMIT, _utf8_size
+        limit = _WECOM_ROBOT_MARKDOWN_LIMIT if msg_type == "markdown" else _WECOM_TEXT_LIMIT
+        return limit - _utf8_size(f"{subject}\n\n"), _utf8_size
+    if channel == "ntfy":
+        return 4096 - _utf8_size(f"{subject}\n\n"), _utf8_size
+    return None, len
+
+
+def _summary_label(label: str, escape: Callable[[str], str], size: Callable[[str], int], limit: int | None) -> str:
+    label = " ".join(label.splitlines())
+    rendered = escape(label)
+    if limit is None or size(rendered) <= limit:
+        return rendered
+    # 单个名称已超出一条消息的容量时，保留完整的到期日期和 Markdown 转义。
+    low, high = 0, len(label)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if size(escape(label[:middle]) + "…") <= limit:
+            low = middle
+        else:
+            high = middle - 1
+    return escape(label[:low]) + "…"
+
+
+def _renewal_summary_parts(
+    channel: str, conf: dict, subject: str, renewed_on: date,
+    groups: dict[tuple[int | None, str], list[AutoRenewalChange]],
+) -> Iterator[str]:
+    limit, size = _renewal_summary_budget(channel, conf, subject)
+    header = f"📅 处理日期：{renewed_on}"
+    escape = str
+    if channel == "telegram":
+        header = f"*{subject}*\n\n{header}"
+        escape = _escape_telegram_markdown
+    elif channel == "wecom" and (conf.get("msg_type") or "").strip() == "markdown":
+        if _uses_wecom_app_markdown(conf):
+            header = f"**{subject}**\n\n{header}"
+        escape = escape_wecom_markdown
+
+    header_size = size(header)
+    category_limit = None
+    if limit is not None:
+        # 极长的分类名称也须为项目名称和完整日期留出空间。
+        label_budget = limit - header_size - size(f"\n\n📁 \n•  → {renewed_on}")
+        category_limit = label_budget * 2 // 3
+    lines = [header]
+    used = header_size
+    for category in sorted(groups, key=lambda key: key[0] is None):
+        heading = f"📁 {_summary_label(category[1], escape, size, category_limit)}"
+        heading_size = size(f"\n\n{heading}")
+        start_category = True
+        for change in groups[category]:
+            suffix = f" → {change.next_due}"
+            name_limit = None if limit is None else limit - header_size - heading_size - size(f"\n• {suffix}")
+            row = f"• {_summary_label(change.name, escape, size, name_limit)}{suffix}"
+            row_size = size(f"\n{row}")
+            if limit is not None and used + (heading_size if start_category else 0) + row_size > limit:
+                yield "\n".join(lines)
+                lines = [header]
+                used = header_size
+                start_category = True
+            if start_category:
+                lines.extend(("", heading))
+                used += heading_size
+                start_category = False
+            lines.append(row)
+            used += row_size
+    if len(lines) > 1:
+        yield "\n".join(lines)
+
+
+def dispatch_auto_renewal_summary(user, renewed_on: date, changes: list[AutoRenewalChange]) -> list[dict]:
+    if not changes or (getattr(user, "notify_settings", None) or {}).get("renewal_notice_enabled") is False:
+        return []
+    groups: dict[tuple[int | None, str], list[AutoRenewalChange]] = {}
+    for change in changes:
+        groups.setdefault((change.category_id, change.category_name), []).append(change)
+
+    subject = f"✅ 自动续费账期已顺延 · {len(changes)} 项"
+    config = load_config(user)
+    results = []
+    for channel in CHANNELS:
+        conf = config.get(channel, {})
+        if not conf.get("enabled"):
+            continue
+        for part, body in enumerate(_renewal_summary_parts(channel, conf, subject, renewed_on, groups), start=1):
+            result = _dispatch_channel(channel, conf, subject, body, event="renewal",
+                                       text_md=body, text_wecom_md=body)
+            results.append({**result, "part": part})
+    return results
+
+
 def dispatch_renewal_notice(user, name: str, renewed_on, next_due,
                             mode: str = "today", automatic: bool = False) -> list[dict]:
     """发送续费结果通知。通知开关默认开启，失败不会影响续费事务。"""
@@ -601,23 +778,23 @@ def dispatch_renewal_notice(user, name: str, renewed_on, next_due,
         return []
     title = "自动续费账期已顺延" if automatic else "续费成功"
     method = "自动顺延" if automatic else ("保号 / 提前续费" if mode == "today" else "常规循环")
-    body = (
-        f"✅ {title}\n\n"
-        f"项目：{name}\n"
-        f"处理日期：{renewed_on}\n"
-        f"方式：{method}\n"
-        f"下次到期：{next_due}"
+
+    def render(display_name: str, bold: str = "") -> str:
+        return (
+            f"✅ {bold}{title}{bold}\n\n"
+            f"项目：{bold}{display_name}{bold}\n"
+            f"处理日期：{renewed_on}\n"
+            f"方式：{method}\n"
+            f"下次到期：{bold}{next_due}{bold}"
+        )
+
+    name = str(name)
+    md_name = _escape_telegram_markdown(name)
+    wecom_name = escape_wecom_markdown(" ".join(name.splitlines()))
+    return dispatch(
+        user, title, render(name), text_md=render(md_name), event="renewal",
+        text_wecom_md=render(wecom_name, "**"),
     )
-    # Telegram 使用 Markdown，转义名称中的控制字符；其他渠道仍使用纯文本。
-    md_name = re.sub(r"([_*`\[])", r"\\\1", str(name))
-    body_md = (
-        f"✅ {title}\n\n"
-        f"项目：{md_name}\n"
-        f"处理日期：{renewed_on}\n"
-        f"方式：{method}\n"
-        f"下次到期：{next_due}"
-    )
-    return dispatch(user, title, body, text_md=body_md, event="renewal")
 
 
 def redact_error(err: Exception | str, conf: dict | None = None) -> str:
@@ -637,6 +814,21 @@ def redact_error(err: Exception | str, conf: dict | None = None) -> str:
     return raw[:300]
 
 
+def _dispatch_channel(
+    channel: str, conf: dict, subject: str, text_plain: str, event: str,
+    *, text_md: str | None = None, text_wecom_md: str | None = None,
+) -> dict:
+    try:
+        if channel == "webhook":
+            _send_webhook(conf, subject, text_plain, event=event)
+        else:
+            body = _notification_body(channel, conf, subject, text_plain, text_md, text_wecom_md)
+            _SENDERS[channel](conf, subject, body)
+        return {"channel": channel, "ok": True}
+    except Exception as e:  # noqa: BLE001
+        return {"channel": channel, "ok": False, "error": redact_error(e, conf)}
+
+
 def dispatch(
     user,
     subject: str,
@@ -644,6 +836,8 @@ def dispatch(
     text_md: str | None = None,
     event: str = "reminder",
     only_channels: set[str] | None = None,
+    *,
+    text_wecom_md: str | None = None,
 ) -> list[dict]:
     """向该用户已启用渠道推送（可限定 only_channels）。返回每个渠道的结果列表。"""
     cfg = load_config(user)
@@ -654,14 +848,6 @@ def dispatch(
         conf = cfg.get(channel, {})
         if not conf.get("enabled"):
             continue
-        try:
-            if channel == "telegram":
-                _send_telegram(conf, subject, text_md or text_plain)
-            elif channel == "webhook":
-                _send_webhook(conf, subject, text_plain, event=event)
-            else:
-                _SENDERS[channel](conf, subject, text_plain)
-            results.append({"channel": channel, "ok": True})
-        except Exception as e:  # noqa: BLE001
-            results.append({"channel": channel, "ok": False, "error": redact_error(e, conf)})
+        results.append(_dispatch_channel(channel, conf, subject, text_plain, event,
+                                         text_md=text_md, text_wecom_md=text_wecom_md))
     return results
