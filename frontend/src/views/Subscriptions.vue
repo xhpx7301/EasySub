@@ -473,19 +473,39 @@
           <button type="button" class="btn ghost sm" @click="showBrowser = false">{{ t('common.close') }}</button>
         </div>
         <div class="browser-search">
-          <p class="muted" style="font-size:13px;margin:0 0 8px">{{ t('sub.pickHint') }}</p>
-          <input v-model="browserQ" :placeholder="t('sub.searchPh')" type="search" />
+          <p class="muted">{{ t('sub.pickHint') }}</p>
+          <input v-model="browserQ" :aria-label="t('sub.serviceSearch')" :placeholder="t('sub.serviceSearch')" type="search" />
+          <div v-if="browserGroups.length > 1" class="browser-categories">
+            <button type="button" class="category-arrow previous" :aria-label="t('sub.previousCategories')"
+                    :disabled="!browserCategoryScroll.previous" @click="scrollBrowserCategories(-1)">
+              <span class="btn-ico" v-html="icon('chevron')"></span>
+            </button>
+            <div ref="browserCategoryStrip" class="category-strip" role="group" :aria-label="t('sub.category')"
+                 @scroll.passive="updateBrowserCategoryScroll">
+              <button type="button" class="category-filter" :aria-pressed="!browserCategory" @click="browserCategory = ''">
+                {{ t('sub.filterAll') }}
+              </button>
+              <button v-for="group in browserGroups" :key="group.key" type="button" class="category-filter"
+                      :aria-pressed="browserCategory === group.key" @click="browserCategory = group.key">
+                {{ group.label }}
+              </button>
+            </div>
+            <button type="button" class="category-arrow" :aria-label="t('sub.nextCategories')"
+                    :disabled="!browserCategoryScroll.next" @click="scrollBrowserCategories(1)">
+              <span class="btn-ico" v-html="icon('chevron')"></span>
+            </button>
+          </div>
         </div>
-        <div class="modal-body">
+        <div ref="browserResults" class="modal-body">
           <div v-for="g in groupedLib" :key="g.key" class="lib-group">
-            <div class="lib-group-t">{{ g.label }}</div>
+            <div v-if="!browserCategory" class="lib-group-t">{{ g.label }}</div>
             <div class="svc-grid">
-              <button v-for="s in g.items" :key="s.slug" class="svc" @click="pickFromBrowser(s)">
-                <img :src="s.icon" loading="lazy" decoding="async" class="svc-ico" /> <span>{{ s.name }}</span>
+              <button v-for="s in g.items" :key="s.slug" type="button" class="svc" :title="s.name" @click="pickFromBrowser(s)">
+                <img :src="s.icon" alt="" loading="lazy" decoding="async" class="svc-ico" /> <span>{{ s.name }}</span>
               </button>
             </div>
           </div>
-          <p v-if="!groupedLib.length" class="muted">{{ t('reports.empty') }}</p>
+          <p v-if="!groupedLib.length" class="muted" role="status">{{ t('sub.serviceSearchEmpty') }}</p>
         </div>
       </div>
     </div>
@@ -503,7 +523,7 @@ import api from '../api'
 import { useAuth } from '../stores/auth'
 import { icon } from '../icons'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const auth = useAuth()
 const subs = ref([])
 const currencies = ref([])
@@ -524,6 +544,10 @@ const suggestions = ref([])
 
 const showBrowser = ref(false)
 const browserQ = ref('')
+const browserCategory = ref('')
+const browserResults = ref(null)
+const browserCategoryStrip = ref(null)
+const browserCategoryScroll = reactive({ previous: false, next: false })
 
 const renewTarget = ref(null)
 const renewBulk = ref(false)
@@ -963,18 +987,58 @@ function pickService(s) {
   suggestions.value = []
 }
 
-function openBrowser() { browserQ.value = ''; showBrowser.value = true }
-const groupedLib = computed(() => {
-  const q = browserQ.value.toLowerCase().trim()
+function openBrowser() {
+  browserQ.value = ''
+  browserCategory.value = ''
+  showBrowser.value = true
+}
+const browserGroups = computed(() => {
   const groups = new Map()
   for (const s of iconLib.value) {
-    if (q && !s.name.toLowerCase().includes(q)) continue
     const key = s.category || 'other'
-    if (!groups.has(key)) groups.set(key, { key, label: s.category_label || key, items: [] })
+    if (!groups.has(key)) {
+      const labelKey = 'sub.serviceCategories.' + key
+      groups.set(key, { key, label: te(labelKey) ? t(labelKey) : s.category_label || key, items: [] })
+    }
     groups.get(key).items.push(s)
   }
   return [...groups.values()]
 })
+const groupedLib = computed(() => {
+  const q = browserQ.value.trim().toLowerCase()
+  const groups = browserCategory.value
+    ? browserGroups.value.filter((group) => group.key === browserCategory.value)
+    : browserGroups.value
+  if (!q) return groups
+  return groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((service) =>
+        service.name.toLowerCase().includes(q) || (service.domain || '').toLowerCase().includes(q))
+    }))
+    .filter((group) => group.items.length)
+})
+function updateBrowserCategoryScroll() {
+  const strip = browserCategoryStrip.value
+  if (!strip) return
+  browserCategoryScroll.previous = strip.scrollLeft > 1
+  browserCategoryScroll.next = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1
+}
+function scrollBrowserCategories(direction) {
+  const strip = browserCategoryStrip.value
+  strip.scrollBy({ left: direction * (strip.clientWidth - 48) })
+}
+watch(browserCategoryStrip, (strip, _, onCleanup) => {
+  if (!strip) return
+  updateBrowserCategoryScroll()
+  const resize = new ResizeObserver(updateBrowserCategoryScroll)
+  resize.observe(strip)
+  onCleanup(() => resize.disconnect())
+}, { flush: 'post' })
+watch(browserGroups, updateBrowserCategoryScroll, { flush: 'post' })
+watch([browserQ, browserCategory], () => {
+  if (browserResults.value) browserResults.value.scrollTop = 0
+}, { flush: 'post' })
 function pickFromBrowser(s) { pickService(s); showBrowser.value = false }
 
 function addMember() {
@@ -1271,7 +1335,24 @@ h1 { margin-top: 0; }
 .modal-body { flex: 1; overflow-y: auto; padding: 16px 20px; -webkit-overflow-scrolling: touch; }
 .modal-foot { padding: 12px 20px; border-top: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
 .modal-foot-btns { display: flex; justify-content: flex-end; gap: 10px; }
-.browser-search { padding: 12px 20px 0; flex-shrink: 0; }
+.browser-search { padding: 12px 20px; flex-shrink: 0; border-bottom: 1px solid var(--border); }
+.browser-search p { font-size: 13px; margin: 0 0 8px; }
+.browser-categories { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.category-strip { display: flex; flex: 1; min-width: 0; gap: 6px; overflow-x: auto; scrollbar-width: none;
+  overscroll-behavior-x: contain; scroll-behavior: smooth; padding: 2px; }
+.category-filter, .category-arrow { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  min-height: 34px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+  color: var(--text-soft); font: inherit; font-size: 13px; cursor: pointer; }
+.category-filter { padding: 0 10px; white-space: nowrap; }
+.category-arrow { width: 30px; padding: 0; }
+.category-arrow.previous .btn-ico { transform: rotate(180deg); }
+.category-filter:hover, .category-arrow:not(:disabled):hover { color: var(--primary); border-color: var(--primary); }
+.category-filter[aria-pressed="true"] { color: var(--primary); background: var(--primary-soft); border-color: var(--primary); font-weight: 600; }
+.category-arrow:disabled { opacity: .4; cursor: default; }
+.category-filter:focus-visible, .category-arrow:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) {
+  .category-strip { scroll-behavior: auto; }
+}
 
 .svc-top { display: grid; grid-template-columns: 44px minmax(0, 2fr) minmax(0, 1fr); gap: 10px; align-items: end; }
 .svc-name-wrap { position: relative; min-width: 0; }
@@ -1309,8 +1390,9 @@ h1 { margin-top: 0; }
 .rb { display: flex; align-items: center; gap: 6px; width: auto; margin: 0; font-size: 14px; color: var(--text); }
 .rb input { width: auto; }
 
-.browser .modal { width: 560px; }
-.lib-group { margin-bottom: 14px; }
+.browser .modal { width: 680px; height: min(680px, 92dvh); }
+.browser .modal-body { min-height: 0; overscroll-behavior-y: contain; }
+.lib-group + .lib-group { margin-top: 14px; }
 .lib-group-t { font-size: 13px; font-weight: 600; color: var(--text-soft); margin-bottom: 8px; }
 .svc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr)); gap: 8px; }
 .svc { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border);
@@ -1347,7 +1429,8 @@ h1 { margin-top: 0; }
   .modal-body { padding: 12px 14px; }
   .modal-foot { padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); }
   .modal-foot-btns .btn { flex: 1; }
-  .browser-search { padding: 10px 14px 0; }
+  .browser-search { padding: 10px 14px; }
+  .browser .modal { width: 100%; }
   .svc-top { grid-template-columns: 44px minmax(0, 1fr); gap: 8px 10px; }
   .svc-plan-wrap { grid-column: 1 / -1; }
   .form-3col { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -1,7 +1,7 @@
 """内置常见商家清单：用于服务名联想 + 图标库。
 
-图标按需从公共 favicon 服务下载并缓存到本地 data/icons/library/，
-之后由本地静态目录提供，不依赖外网。
+优先使用随应用打包的品牌图标。缺少内置素材时，从公共 favicon 服务下载，
+并缓存到本地 data/icons/library/。
 """
 
 # 分类 key -> 显示标签（用于「按分类浏览」服务库）
@@ -442,7 +442,7 @@ def manifest() -> list[dict]:
                 "category": cat,
                 "category_label": _CAT_LABEL_MAP.get(cat, cat),
                 "slug": slug,
-                # 前端通过该地址取图标（首次访问会触发本地缓存）
+                # 保留已有订阅使用的 URL，实际格式由接口响应决定。
                 "icon": f"/api/icons/library/{slug}.png",
             }
         )
