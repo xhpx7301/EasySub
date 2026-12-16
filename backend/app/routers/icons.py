@@ -94,6 +94,23 @@ class IconItemIn(BaseModel):
     global_item: bool = False
 
 
+class IconRenameIn(BaseModel):
+    name: str | None = None
+    slug: str | None = None
+    local_filename: str | None = None
+
+
+def _library_slug_of(icon_url: str | None) -> str | None:
+    if not icon_url or not icon_url.startswith("/api/icons/library/"):
+        return None
+    raw = icon_url[len("/api/icons/library/"):].split("?", 1)[0].strip()
+    if not raw or "/" in raw or "\\" in raw:
+        return None
+    if raw.lower().endswith(".png"):
+        raw = raw[:-4]
+    return raw or None
+
+
 def _normalize_domain(raw: str | None) -> str | None:
     s = (raw or "").strip()
     if not s:
@@ -398,8 +415,19 @@ def update_library_item(
     old_lib_url = f"/api/icons/library/{old_slug}.png"
 
     new_slug = old_slug
-    if payload.slug is not None and payload.slug.strip() and payload.slug.strip() != old_slug:
+    slug_changed_explicitly = (
+        payload.slug is not None and payload.slug.strip() and payload.slug.strip() != old_slug
+    )
+    if slug_changed_explicitly:
         new_slug = _sanitize_slug(payload.slug)
+    elif old_icon_url == old_lib_url and icon_url != old_icon_url:
+        # 用户直接在「图标地址」中修改 /api/icons/library/<slug>.png 时，自动联动重命名 slug
+        inferred_slug = _library_slug_of(icon_url)
+        if inferred_slug and inferred_slug != old_slug:
+            new_slug = _sanitize_slug(inferred_slug)
+            icon_url = f"/api/icons/library/{new_slug}.png"
+
+    if new_slug != old_slug:
         conflict = db.scalar(
             select(IconLibraryItem).where(
                 IconLibraryItem.slug == new_slug, IconLibraryItem.id != row.id
@@ -411,13 +439,26 @@ def update_library_item(
             icon_url = f"/api/icons/library/{new_slug}.png"
 
     renamed_in_place = False
+    old_local = _local_filename_of(old_icon_url)
+    cur_local = _local_filename_of(icon_url)
     if (
         payload.local_filename is not None
         and payload.local_filename.strip()
-        and _local_filename_of(icon_url)
-        and payload.local_filename.strip() != _local_filename_of(icon_url)
+        and cur_local
+        and payload.local_filename.strip() != cur_local
+        and _contained(UPLOAD_DIR, cur_local)
     ):
         icon_url = _rename_local_file(icon_url, payload.local_filename)
+        renamed_in_place = True
+    elif (
+        old_local
+        and cur_local
+        and cur_local != old_local
+        and _contained(UPLOAD_DIR, old_local)
+        and not _contained(UPLOAD_DIR, cur_local)
+    ):
+        # 用户直接在「图标地址」中把 /static/icons/旧名.png 改成新名时，自动重命名原文件
+        icon_url = _rename_local_file(old_icon_url, cur_local)
         renamed_in_place = True
 
     row.slug = new_slug
@@ -442,6 +483,71 @@ def update_library_item(
     activity.log(
         "icon.update",
         f"更新图标「{row.name}」" + (f"（同步 {updated_subs} 个订阅）" if updated_subs else ""),
+        user=user,
+    )
+    return {**_item_out(row, user), "updated_subscriptions": updated_subs}
+
+
+@router.post("/manage/{item_id}/rename")
+def rename_library_item(
+    item_id: int,
+    payload: IconRenameIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """快速重命名图标（支持修改显示名称、库路径 Slug 或本地文件名），并自动同步关联订阅。"""
+    row = db.get(IconLibraryItem, item_id)
+    if not row or (row.user_id is not None and row.user_id != user.id) or (row.user_id is None and not user.is_admin):
+        raise HTTPException(404, "图标不存在或无权修改")
+
+    old_name = row.name
+    old_slug = row.slug
+    old_icon_url = row.icon_url
+    old_lib_url = f"/api/icons/library/{old_slug}.png"
+
+    new_name = payload.name.strip() if payload.name is not None else old_name
+    if not new_name:
+        raise HTTPException(400, "名称不能为空")
+
+    new_slug = old_slug
+    new_icon_url = old_icon_url
+
+    if payload.slug is not None and payload.slug.strip() and payload.slug.strip() != old_slug:
+        new_slug = _sanitize_slug(payload.slug)
+        conflict = db.scalar(
+            select(IconLibraryItem).where(
+                IconLibraryItem.slug == new_slug, IconLibraryItem.id != row.id
+            )
+        )
+        if conflict:
+            raise HTTPException(409, f"图标标识「{new_slug}」已存在")
+        if old_icon_url == old_lib_url:
+            new_icon_url = f"/api/icons/library/{new_slug}.png"
+
+    cur_local = _local_filename_of(new_icon_url)
+    if (
+        payload.local_filename is not None
+        and payload.local_filename.strip()
+        and cur_local
+        and payload.local_filename.strip() != cur_local
+    ):
+        new_icon_url = _rename_local_file(new_icon_url, payload.local_filename)
+
+    row.name = new_name[:128]
+    row.slug = new_slug
+    row.icon_url = new_icon_url[:512]
+
+    old_urls = {old_icon_url}
+    if new_slug != old_slug:
+        old_urls.add(old_lib_url)
+    sync_owner = None if row.user_id is None else row.user_id
+    updated_subs = _sync_subscription_icons(db, old_urls, row.icon_url, sync_owner)
+    db.commit()
+
+    activity.log(
+        "icon.rename",
+        f"重命名图标「{old_name}」→「{row.name}」"
+        + (f"（同步 {updated_subs} 个订阅）" if updated_subs else ""),
         user=user,
     )
     return {**_item_out(row, user), "updated_subscriptions": updated_subs}

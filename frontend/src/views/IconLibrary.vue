@@ -29,8 +29,9 @@
           <div v-if="!item.is_enabled" class="muted">{{ t('icons.disabled') }}</div>
         </div>
         <div v-if="item.can_edit" class="icon-item-actions">
-          <button class="btn ghost sm" @click="openEdit(item)">{{ t('icons.edit') }}</button>
-          <button class="btn danger sm" @click="removeItem(item)">{{ t('icons.delete') }}</button>
+          <button type="button" class="btn ghost sm" @click="openRename(item)">{{ t('icons.rename') }}</button>
+          <button type="button" class="btn ghost sm" @click="openEdit(item)">{{ t('icons.edit') }}</button>
+          <button type="button" class="btn danger sm" @click="removeItem(item)">{{ t('icons.delete') }}</button>
         </div>
       </div>
     </div>
@@ -48,7 +49,12 @@
         <select v-model="form.category">
           <option v-for="c in categories" :key="c.key" :value="c.key">{{ c.label }}</option>
         </select>
-        <label>{{ t('icons.iconUrl') }}</label>
+        <div class="label-row">
+          <label>{{ t('icons.iconUrl') }}</label>
+          <button v-if="editing" type="button" class="btn ghost xs" @click="openRename(editing)">
+            {{ t('icons.rename') }}
+          </button>
+        </div>
         <input v-model="form.icon_url" placeholder="/static/icons/... or https://..." />
         <div class="row icon-import-row">
           <input v-model="remoteUrl" :placeholder="t('icons.importUrlPh')" />
@@ -73,6 +79,35 @@
         <div class="row form-actions">
           <button type="button" class="btn ghost" @click="showForm = false">{{ t('common.cancel') }}</button>
           <button type="button" class="btn" :disabled="saving" @click="save">{{ t('common.save') }}</button>
+        </div>
+      </template>
+    </BaseModal>
+
+    <BaseModal v-if="renameTarget" mask-class="rename-mask" class="rename-modal" @close="closeRename">
+      <template #default="{ titleId }">
+        <div class="rename-head">
+          <img :src="renameTarget.icon" :alt="renameTarget.name" class="rename-ico" @error="onImageError" />
+          <h3 :id="titleId">{{ t('icons.renameTitle') }}</h3>
+        </div>
+        <label>{{ t('icons.name') }}</label>
+        <input v-model="renameForm.name" maxlength="128" @keyup.enter="submitRename" />
+        <template v-if="renameIsLocal">
+          <label>{{ t('icons.localFilename') }}</label>
+          <input v-model="renameForm.local_filename" placeholder="gemini.png" maxlength="120" @keyup.enter="submitRename" />
+          <small class="muted rename-hint">{{ t('icons.localFilenameHint') }}</small>
+        </template>
+        <template v-else>
+          <label>{{ renameIsLibrary ? t('icons.pathName') : t('icons.slug') }}</label>
+          <input v-model="renameForm.slug" :placeholder="t('icons.slugPh')" maxlength="128" @keyup.enter="submitRename" />
+        </template>
+        <div v-if="renamePreviewUrl" class="rename-preview">
+          <span class="muted">{{ t('icons.previewPath') }}：</span>
+          <code>{{ renamePreviewUrl }}</code>
+        </div>
+        <p v-if="renameErr" class="err" role="alert">{{ renameErr }}</p>
+        <div class="row form-actions">
+          <button type="button" class="btn ghost" @click="closeRename">{{ t('common.cancel') }}</button>
+          <button type="button" class="btn" :disabled="renaming || !renameForm.name.trim()" @click="submitRename">{{ t('common.save') }}</button>
         </div>
       </template>
     </BaseModal>
@@ -102,6 +137,10 @@ const showForm = ref(false)
 const editing = ref(null)
 const error = ref('')
 const message = ref('')
+const renameTarget = ref(null)
+const renaming = ref(false)
+const renameErr = ref('')
+const renameForm = reactive({ name: '', slug: '', local_filename: '' })
 const form = reactive({
   name: '', slug: '', domain: '', category: 'other',
   icon_url: '', local_filename: '', is_enabled: true, global_item: false
@@ -113,6 +152,24 @@ function extractLocalFilename(url) {
   if (!raw.startsWith('/static/icons/')) return ''
   return raw.slice('/static/icons/'.length).split('?')[0]
 }
+const renameIsLocal = computed(() => String(renameTarget.value?.icon_url || '').startsWith('/static/icons/'))
+const renameIsLibrary = computed(() => String(renameTarget.value?.icon_url || '').startsWith('/api/icons/library/'))
+const renamePreviewUrl = computed(() => {
+  if (!renameTarget.value) return ''
+  if (renameIsLocal.value) {
+    const raw = renameForm.local_filename.trim()
+    if (!raw) return renameTarget.value.icon_url
+    const oldFile = extractLocalFilename(renameTarget.value.icon_url)
+    const oldExt = oldFile.includes('.') ? oldFile.slice(oldFile.lastIndexOf('.')) : '.png'
+    const hasExt = /\.[A-Za-z0-9]+$/.test(raw)
+    return `/static/icons/${hasExt ? raw : raw + oldExt}`
+  }
+  if (renameIsLibrary.value) {
+    const slug = renameForm.slug.trim().replace(/\.png$/i, '') || renameTarget.value.slug
+    return `/api/icons/library/${slug}.png`
+  }
+  return ''
+})
 
 const filteredItems = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -160,6 +217,50 @@ function openEdit(item) {
   })
   remoteUrl.value = ''
   error.value = ''; showForm.value = true
+}
+function openRename(item) {
+  renameTarget.value = item
+  Object.assign(renameForm, {
+    name: item.name || '',
+    slug: item.slug || '',
+    local_filename: item.local_filename || extractLocalFilename(item.icon_url)
+  })
+  renameErr.value = ''
+}
+function closeRename() {
+  renameTarget.value = null
+  renameErr.value = ''
+}
+async function submitRename() {
+  if (!renameTarget.value || renaming.value) return
+  renaming.value = true
+  renameErr.value = ''
+  try {
+    const payload = {
+      name: renameForm.name.trim(),
+      slug: renameIsLocal.value ? null : (renameForm.slug.trim() || null),
+      local_filename: renameIsLocal.value ? (renameForm.local_filename.trim() || null) : null
+    }
+    const response = await api.post(`/api/icons/manage/${renameTarget.value.id}/rename`, payload)
+    const updated = response.data
+    const index = items.value.findIndex((item) => item.id === updated.id)
+    if (index >= 0) items.value[index] = updated
+    if (editing.value && editing.value.id === updated.id) {
+      editing.value = updated
+      form.name = updated.name
+      form.slug = updated.slug || ''
+      form.icon_url = updated.icon_url || ''
+      form.local_filename = updated.local_filename || extractLocalFilename(updated.icon_url)
+    }
+    closeRename()
+    const synced = Number(updated?.updated_subscriptions || 0)
+    message.value = synced > 0 ? t('icons.renamedSynced', { n: synced }) : t('icons.renamed')
+    setTimeout(() => { message.value = '' }, 3200)
+  } catch (e) {
+    renameErr.value = e.response?.data?.detail || 'Error'
+  } finally {
+    renaming.value = false
+  }
 }
 async function upload(event) {
   const file = event.target.files?.[0]
@@ -238,7 +339,7 @@ onMounted(load)
 .scope-tab { min-width: 58px; border: 0; border-radius: 7px; padding: 7px 11px; background: transparent; color: var(--text-soft); font: inherit; font-size: 13px; font-weight: 600; line-height: 1.2; cursor: pointer; transition: background .15s ease, color .15s ease, box-shadow .15s ease; }
 .scope-tab:hover { color: var(--primary); background: var(--primary-soft); }
 .scope-tab.on { background: linear-gradient(135deg, var(--primary), var(--primary-2)); color: #fff; box-shadow: 0 2px 7px color-mix(in srgb, var(--primary) 32%, transparent); }
-.icon-management-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.icon-management-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
 .icon-item { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .icon-item.disabled { opacity: .58; }
 .icon-preview { width: 48px; height: 48px; flex: 0 0 48px; object-fit: contain; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
@@ -247,9 +348,21 @@ onMounted(load)
 .icon-item-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .icon-domain, .icon-category { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .icon-item-actions { display: flex; gap: 5px; flex-shrink: 0; }
+.icon-item-actions .btn { white-space: nowrap; }
 .tag.global { background: var(--primary-soft); color: var(--primary); }
 .tag.personal { background: var(--surface-2); color: var(--text-soft); }
 .icon-form { max-width: 540px; }
+.label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.label-row label { margin: 0; }
+.btn.xs { padding: 3px 9px; font-size: 12px; }
+:deep(.rename-mask) { z-index: 110; }
+.rename-modal { max-width: 440px; }
+.rename-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.rename-head h3 { margin: 0; }
+.rename-ico { width: 32px; height: 32px; object-fit: contain; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.rename-hint { display: block; font-size: 12px; margin-top: 3px; }
+.rename-preview { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); font-size: 12px; word-break: break-all; }
+.rename-preview code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .icon-import-row { align-items: center; gap: 8px; margin-top: 8px; }
 .icon-import-row input { flex: 1; min-width: 0; }
 .local-rename-box { margin-top: 8px; }
