@@ -32,6 +32,13 @@
         </div>
         <div class="f"><label>{{ t('notifyCfg.tgApiBase') }}</label><input v-model="cfg.telegram.api_base" placeholder="api.telegram.org" /></div>
         <div class="f"><label>{{ t('notifyCfg.httpProxy') }}</label><input v-model="cfg.telegram.proxy" placeholder="http://127.0.0.1:7890" /></div>
+        <div class="f">
+          <label class="tg-opt">
+            <input type="checkbox" v-model="cfg.telegram.disable_web_page_preview" />
+            <span>{{ t('notifyCfg.tgDisablePreview') }}</span>
+          </label>
+          <small class="muted">{{ t('notifyCfg.tgDisablePreviewHint') }}</small>
+        </div>
         <div class="row">
           <button class="btn ghost sm" @click="tgAction('me')">{{ t('settings.checkBot') }}</button>
           <button class="btn ghost sm" @click="tgAction('updates')">{{ t('settings.getUpdates') }}</button>
@@ -331,7 +338,7 @@ const enableLabel = computed(() => enableLabels[tab.value])
 // 客户端默认结构：与后端保持一致，防止某渠道/字段缺失导致模板访问 undefined（webhook 空白根因防御）
 function defaults() {
   return {
-    telegram: { enabled: false, bot_token: '', chat_id: '', admin_id: '', api_base: '', proxy: '' },
+    telegram: { enabled: false, bot_token: '', chat_id: '', admin_id: '', api_base: '', proxy: '', disable_web_page_preview: false },
     feishu: { enabled: false, app_id: '', app_secret: '', chat_ids: '' },
     qq: { enabled: false, app_id: '', app_secret: '', group_ids: '', user_ids: '' },
     bark: { enabled: false, urls: [], group: '', level: 'active', icon: '' },
@@ -433,6 +440,8 @@ onMounted(load)
 .f { display: flex; flex-direction: column; gap: 5px; }
 .f.sw { align-items: flex-start; }
 .f label { font-size: 12px; font-weight: 600; color: var(--text-soft); letter-spacing: .03em; }
+.f .tg-opt { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; letter-spacing: 0; }
+.f .tg-opt input { width: auto; margin: 0; }
 .f-h { display: flex; justify-content: space-between; align-items: center; }
 .f small { font-size: 12px; }
 .empty { border: 1px dashed var(--border); border-radius: 10px; padding: 12px; text-align: center; color: var(--text-soft); font-size: 13px; margin: 0; }

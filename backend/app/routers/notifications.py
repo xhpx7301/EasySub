@@ -3,7 +3,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import activity
+from app import activity, outbound
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import NotificationLog, User
@@ -36,6 +36,12 @@ def save_notify_config(
     db: Session = Depends(get_db),
 ):
     """保存通知渠道配置。"""
+    for ch, sub in (payload.config or {}).items():
+        if ch in notify.CHANNELS and isinstance(sub, dict) and sub.get("enabled"):
+            try:
+                outbound.validate_config(ch, sub)
+            except outbound.OutboundBlocked as e:
+                raise HTTPException(400, str(e)) from e
     cfg = notify.apply_config(user, payload.config)
     db.commit()
     enabled = [c for c in notify.CHANNELS if cfg.get(c, {}).get("enabled")]
@@ -130,6 +136,7 @@ def telegram_test(
     chat_id = payload.chat_id or user.telegram_chat_id
     if not chat_id:
         raise HTTPException(400, "未填写 Chat ID")
+    tg_cfg = notify.load_config(user).get("telegram", {})
     try:
         telegram.send_message(
             chat_id,
@@ -140,6 +147,7 @@ def telegram_test(
             token=token,
             api_base=user.telegram_api_base,
             proxy=user.telegram_proxy,
+            disable_web_page_preview=bool(tg_cfg.get("disable_web_page_preview")),
         )
     except Exception as e:  # noqa: BLE001
         safe_err = notify.redact_error(e, {"token": token, "proxy": user.telegram_proxy or ""})

@@ -63,6 +63,8 @@ class User(Base):
     # 两步验证（TOTP）
     totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 会话版本号：改密 / 变更 2FA / 整站恢复时递增，使其他设备旧令牌立即失效
+    auth_version: Mapped[int] = mapped_column(Integer, default=0)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 

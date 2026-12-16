@@ -13,6 +13,7 @@ const zh = {
   notifyCfg: {
     title: '通知', save: '保存通知配置', test: '测试通知', saved: '已保存', testOk: '测试通知已发送',
     tgApiBase: 'TG API 反代（可选）', httpProxy: 'HTTP 代理（可选）',
+    tgDisablePreview: '关闭网页链接预览', tgDisablePreviewHint: '开启后，提醒中的官网链接不再在 Telegram 底部展开大预览卡片',
     feishuHint: '飞书群聊的 Chat ID (oc_xxxx)，可通过飞书开放平台获取，支持逗号分隔多个群组。',
     qqGroups: 'GROUP IDS（群聊）', qqUsers: 'USER IDS（私聊）',
     qqHint: '向机器人发送消息后，在实时日志查看 OpenID，填入后 Bot 只对匹配的会话推送。',
@@ -96,7 +97,8 @@ const zh = {
     monthSpend: '本月支出', yearSpend: '年度支出', active: '生效订阅', upcoming: '即将到期', recent: '最近订阅',
     none: '暂无数据', perMonth: '/月', daysLeft: '剩 {n} 天', today: '今天到期',
     overdue: '已过期', byCategory: '分类占比', avgMonth: '平均月支出', expiringSoon: '即将到期', viewAll: '查看全部',
-    greeting: '你好，{name} 👋', subtitle: '这是你的订阅总览', catOverview: '分类总览（全部订阅）'
+    greeting: '你好，{name} 👋', subtitle: '这是你的订阅总览', catOverview: '分类总览（全部订阅）',
+    showAll: '展开全部 ({n})', showLess: '收起', categoriesUnit: '个分类', clickToEdit: '点击编辑'
   },
   sub: {
     add: '添加订阅', edit: '编辑订阅', name: '名称', amount: '金额', currency: '货币',
@@ -109,7 +111,7 @@ const zh = {
     plan: '套餐', planPh: '如 高级版 / 专业版',
     secService: '服务', secPrice: '价格信息', secBilling: '计费信息', secClassify: '分类与支付',
     secFamily: '家庭共享', secBundle: '捆绑包', secExtra: '附加信息', secCalendar: '日历',
-    iconLibrary: '图标库', iconUrl: '图标 URL', iconUrlImport: '下载', iconSearchPh: '搜索图标名称或域名', iconSearchEmpty: '没有匹配的图标', iconSavedToLibrary: '已保存到“我的图标”，可在图标库中编辑名称', nameSuggest: '常用服务（点击选择）',
+    iconLibrary: '图标库', iconUrl: '图标 URL', iconUrlImport: '下载', iconSearchPh: '搜索图标名称或域名', iconSearchEmpty: '没有匹配的图标', iconSavedToLibrary: '已保存到“我的图标”，可在图标库中编辑名称', iconLibFailed: '图标库加载失败', listLoadFailed: '订阅列表加载失败', retry: '重试', nameSuggest: '常用服务（点击选择）',
     family: '家庭成员', familyAdd: '添加成员', familyPh: '成员名称',
     bundleNone: '不使用捆绑包', bundleJoin: '加入已有捆绑包', bundleCreate: '创建捆绑包', bundleName: '捆绑包名称',
     showInCalendar: '在日历中显示', website: '官方网站',
@@ -139,7 +141,7 @@ const zh = {
     bulkDeleteTip: '为防止误删，请输入你的登录密码以确认批量删除已选中的 {n} 个订阅',
     bulkDone: '批量操作完成，成功 {n} 项', bulkPartial: '批量操作完成：成功 {ok} 项，失败 {fail} 项'
   },
-  icons: { title: '图标库', add: '新增图标', addTitle: '新增图标', editTitle: '编辑图标', searchPh: '搜索名称、域名或分类', all: '全部', global: '全局', personal: '我的', name: '名称', domain: '域名', category: '分类', iconUrl: '图标地址', upload: '上传图标', enabled: '启用', globalNew: '添加到全局图标库', edit: '编辑', delete: '删除', deleteConfirm: '确定删除图标「{name}」吗？', saved: '已保存', disabled: '已停用', empty: '暂无图标' },
+  icons: { title: '图标库', add: '新增图标', addTitle: '新增图标', editTitle: '编辑图标', searchPh: '搜索名称、域名或分类', all: '全部', global: '全局', personal: '我的', name: '名称', slug: '标识（Slug，可选）', slugPh: '留空自动生成，如 gemini', domain: '域名 / 官网', category: '分类', iconUrl: '图标地址', importUrlPh: '输入图片 URL 下载到本地保存', importUrlBtn: '拉取到本地', localFilename: '本地文件名（重命名）', localFilenameHint: '修改后将重命名本地文件并自动同步已关联订阅', upload: '上传图标', enabled: '启用', globalNew: '设为全局图标库', edit: '编辑', delete: '删除', deleteConfirm: '确定删除图标「{name}」吗？', saved: '已保存', savedSynced: '已保存（同步更新了 {n} 个订阅）', disabled: '已停用', empty: '暂无图标' },
   calendar: { title: '续费日历', noEvents: '本月无续费', today: '今天', more: '还有 {n} 项' },
   reports: {
     title: '报表分析', overview: '总览', insights: '支出洞察', categoryDetail: '分类明细', recentPayments: '近期付款',
@@ -201,7 +203,8 @@ const zh = {
   upd: {
     title: '版本与更新', check: '检查更新', newVersion: '发现新版本 v{v}', isLatest: '已是最新版本', failed: '检查失败（无法连接 GitHub）',
     howto: '升级方式（数据不丢，自动迁移）：', view: '查看更新内容', banner: '发现新版本 v{v}，前往设置查看升级方式',
-    backupTip: '升级前建议先在「数据备份」导出一份。'
+    backupTip: '升级前建议先在「数据备份」导出一份。',
+    enableCheck: '开启官方更新公告提醒', disabledHint: '已关闭更新公告提醒（自定制构建建议保持关闭）'
   },
   common: { loading: '加载中...', save: '保存', actions: '操作', status: '状态', date: '日期', confirm: '确认', cancel: '取消', close: '关闭' }
 }
@@ -219,6 +222,7 @@ const en = {
   notifyCfg: {
     title: 'Notifications', save: 'Save config', test: 'Test', saved: 'Saved', testOk: 'Test notification sent',
     tgApiBase: 'TG API proxy (optional)', httpProxy: 'HTTP proxy (optional)',
+    tgDisablePreview: 'Disable web page preview', tgDisablePreviewHint: 'Prevent Telegram from expanding a large link preview card for website URLs',
     feishuHint: 'Feishu chat ID (oc_xxxx) from the open platform; comma-separate multiple groups.',
     qqGroups: 'GROUP IDS', qqUsers: 'USER IDS',
     qqHint: 'After messaging the bot, find the OpenID in Live Logs; the bot only pushes to matching chats.',
@@ -301,7 +305,8 @@ const en = {
     monthSpend: 'This Month', yearSpend: 'This Year', active: 'Active', upcoming: 'Upcoming', recent: 'Recent',
     none: 'No data', perMonth: '/mo', daysLeft: '{n} days left', today: 'Due today',
     overdue: 'Overdue', byCategory: 'By category', avgMonth: 'Avg / month', expiringSoon: 'Expiring soon', viewAll: 'View all',
-    greeting: 'Hi, {name} 👋', subtitle: 'Here is your subscription overview', catOverview: 'All subscriptions by category'
+    greeting: 'Hi, {name} 👋', subtitle: 'Here is your subscription overview', catOverview: 'All subscriptions by category',
+    showAll: 'Show all ({n})', showLess: 'Collapse', categoriesUnit: 'categories', clickToEdit: 'Click to edit'
   },
   sub: {
     add: 'Add', edit: 'Edit', name: 'Name', amount: 'Amount', currency: 'Currency',
@@ -314,7 +319,7 @@ const en = {
     plan: 'Plan', planPh: 'e.g. Premium / Pro',
     secService: 'Service', secPrice: 'Price', secBilling: 'Billing', secClassify: 'Category & Payment',
     secFamily: 'Family sharing', secBundle: 'Bundle', secExtra: 'Extra', secCalendar: 'Calendar',
-    iconLibrary: 'Icon library', iconUrl: 'Icon URL', iconUrlImport: 'Import', iconSearchPh: 'Search icon name or domain', iconSearchEmpty: 'No matching icons', iconSavedToLibrary: 'Saved to My icons. Edit its name in the icon library.', nameSuggest: 'Common services (click to pick)',
+    iconLibrary: 'Icon library', iconUrl: 'Icon URL', iconUrlImport: 'Import', iconSearchPh: 'Search icon name or domain', iconSearchEmpty: 'No matching icons', iconSavedToLibrary: 'Saved to My icons. Edit its name in the icon library.', iconLibFailed: 'Failed to load icon library', listLoadFailed: 'Failed to load subscriptions', retry: 'Retry', nameSuggest: 'Common services (click to pick)',
     family: 'Members', familyAdd: 'Add member', familyPh: 'Member name',
     bundleNone: 'No bundle', bundleJoin: 'Join existing bundle', bundleCreate: 'Create bundle', bundleName: 'Bundle name',
     showInCalendar: 'Show in calendar', website: 'Website',
@@ -344,7 +349,7 @@ const en = {
     bulkDeleteTip: 'To prevent mistakes, enter your login password to delete {n} selected subscriptions',
     bulkDone: 'Done: {n} updated', bulkPartial: 'Completed: {ok} succeeded, {fail} failed'
   },
-  icons: { title: 'Icon library', add: 'Add icon', addTitle: 'Add icon', editTitle: 'Edit icon', searchPh: 'Search name, domain, or category', all: 'All', global: 'Global', personal: 'My icons', name: 'Name', domain: 'Domain', category: 'Category', iconUrl: 'Icon URL', upload: 'Upload icon', enabled: 'Enabled', globalNew: 'Add to global library', edit: 'Edit', delete: 'Delete', deleteConfirm: 'Delete icon "{name}"?', saved: 'Saved', disabled: 'Disabled', empty: 'No icons' },
+  icons: { title: 'Icon library', add: 'Add icon', addTitle: 'Add icon', editTitle: 'Edit icon', searchPh: 'Search name, domain, or category', all: 'All', global: 'Global', personal: 'My icons', name: 'Name', slug: 'Slug (optional)', slugPh: 'Auto-generated if blank, e.g. gemini', domain: 'Domain / Website', category: 'Category', iconUrl: 'Icon URL', importUrlPh: 'Download image from URL to local storage', importUrlBtn: 'Fetch locally', localFilename: 'Local filename (rename)', localFilenameHint: 'Renames the local file and updates linked subscriptions automatically', upload: 'Upload icon', enabled: 'Enabled', globalNew: 'Global icon library', edit: 'Edit', delete: 'Delete', deleteConfirm: 'Delete icon "{name}"?', saved: 'Saved', savedSynced: 'Saved ({n} linked subscriptions updated)', disabled: 'Disabled', empty: 'No icons' },
   calendar: { title: 'Renewal Calendar', noEvents: 'No renewals this month', today: 'Today', more: '+{n} more' },
   reports: {
     title: 'Reports', overview: 'Overview', insights: 'Insights', categoryDetail: 'Category detail', recentPayments: 'Recent payments',
@@ -406,7 +411,8 @@ const en = {
   upd: {
     title: 'Version & updates', check: 'Check for updates', newVersion: 'New version v{v} available', isLatest: 'You are on the latest version', failed: 'Check failed (cannot reach GitHub)',
     howto: 'How to upgrade (data preserved, auto-migrated):', view: 'View changes', banner: 'New version v{v} available — see Settings to upgrade',
-    backupTip: 'Export a backup from Data backup before upgrading.'
+    backupTip: 'Export a backup from Data backup before upgrading.',
+    enableCheck: 'Enable upstream update notices', disabledHint: 'Update notices are disabled (recommended for custom builds)'
   },
   common: { loading: 'Loading...', save: 'Save', actions: 'Actions', status: 'Status', date: 'Date', confirm: 'Confirm', cancel: 'Cancel', close: 'Close' }
 }
@@ -424,6 +430,7 @@ const ru = {
   notifyCfg: {
     title: 'Уведомления', save: 'Сохранить', test: 'Тест', saved: 'Сохранено', testOk: 'Тестовое уведомление отправлено',
     tgApiBase: 'TG API прокси (опц.)', httpProxy: 'HTTP прокси (опц.)',
+    tgDisablePreview: 'Отключить предпросмотр ссылок', tgDisablePreviewHint: 'Скрывает большую карточку предпросмотра сайта в сообщениях Telegram',
     feishuHint: 'Chat ID Feishu (oc_xxxx); несколько групп — через запятую.',
     qqGroups: 'GROUP IDS', qqUsers: 'USER IDS',
     qqHint: 'После сообщения боту найдите OpenID в логах; бот пишет только в совпавшие чаты.',
@@ -506,7 +513,8 @@ const ru = {
     monthSpend: 'За месяц', yearSpend: 'За год', active: 'Активные', upcoming: 'Скоро', recent: 'Недавние',
     none: 'Нет данных', perMonth: '/мес', daysLeft: 'осталось {n} дн.', today: 'Сегодня',
     overdue: 'Просрочено', byCategory: 'По категориям', avgMonth: 'Ср. в месяц', expiringSoon: 'Скоро истекают', viewAll: 'Все',
-    greeting: 'Привет, {name} 👋', subtitle: 'Обзор ваших подписок', catOverview: 'Все подписки по категориям'
+    greeting: 'Привет, {name} 👋', subtitle: 'Обзор ваших подписок', catOverview: 'Все подписки по категориям',
+    showAll: 'Показать все ({n})', showLess: 'Свернуть', categoriesUnit: 'категорий', clickToEdit: 'Нажмите для редактирования'
   },
   sub: {
     add: 'Добавить', edit: 'Изменить', name: 'Название', amount: 'Сумма', currency: 'Валюта',
@@ -519,7 +527,7 @@ const ru = {
     plan: 'Тариф', planPh: 'напр. Premium / Pro',
     secService: 'Сервис', secPrice: 'Цена', secBilling: 'Биллинг', secClassify: 'Категория и оплата',
     secFamily: 'Семейный доступ', secBundle: 'Пакет', secExtra: 'Доп.', secCalendar: 'Календарь',
-    iconLibrary: 'Библиотека иконок', iconUrl: 'URL иконки', iconUrlImport: 'Импорт', iconSearchPh: 'Поиск по имени или домену', iconSearchEmpty: 'Подходящих иконок нет', iconSavedToLibrary: 'Сохранено в «Мои иконки». Название можно изменить в библиотеке иконок.', nameSuggest: 'Популярные сервисы',
+    iconLibrary: 'Библиотека иконок', iconUrl: 'URL иконки', iconUrlImport: 'Импорт', iconSearchPh: 'Поиск по имени или домену', iconSearchEmpty: 'Подходящих иконок нет', iconSavedToLibrary: 'Сохранено в «Мои иконки». Название можно изменить в библиотеке иконок.', iconLibFailed: 'Не удалось загрузить библиотеку иконок', listLoadFailed: 'Не удалось загрузить подписки', retry: 'Повторить', nameSuggest: 'Популярные сервисы',
     family: 'Участники', familyAdd: 'Добавить', familyPh: 'Имя участника',
     bundleNone: 'Без пакета', bundleJoin: 'В существующий пакет', bundleCreate: 'Создать пакет', bundleName: 'Название пакета',
     showInCalendar: 'Показывать в календаре', website: 'Сайт',
@@ -549,7 +557,7 @@ const ru = {
     bulkDeleteTip: 'Во избежание ошибок введите пароль, чтобы удалить выбранные подписки ({n})',
     bulkDone: 'Готово: обновлено {n}', bulkPartial: 'Готово: успешно {ok}, ошибок {fail}'
   },
-  icons: { title: 'Библиотека иконок', add: 'Добавить иконку', addTitle: 'Добавить иконку', editTitle: 'Изменить иконку', searchPh: 'Поиск по имени, домену или категории', all: 'Все', global: 'Общие', personal: 'Мои', name: 'Название', domain: 'Домен', category: 'Категория', iconUrl: 'URL иконки', upload: 'Загрузить', enabled: 'Включено', globalNew: 'Добавить в общую библиотеку', edit: 'Изменить', delete: 'Удалить', deleteConfirm: 'Удалить иконку «{name}»?', saved: 'Сохранено', disabled: 'Отключено', empty: 'Иконок пока нет' },
+  icons: { title: 'Библиотека иконок', add: 'Добавить иконку', addTitle: 'Добавить иконку', editTitle: 'Изменить иконку', searchPh: 'Поиск по имени, домену или категории', all: 'Все', global: 'Общие', personal: 'Мои', name: 'Название', slug: 'Идентификатор (Slug)', slugPh: 'Автоматически, если пусто', domain: 'Домен / Сайт', category: 'Категория', iconUrl: 'URL иконки', importUrlPh: 'Скачать иконку по URL локально', importUrlBtn: 'Скачать локально', localFilename: 'Имя локального файла', localFilenameHint: 'Переименует файл и автоматически обновит связанные подписки', upload: 'Загрузить', enabled: 'Включено', globalNew: 'Общая библиотека', edit: 'Изменить', delete: 'Удалить', deleteConfirm: 'Удалить иконку «{name}»?', saved: 'Сохранено', savedSynced: 'Сохранено (обновлено подписок: {n})', disabled: 'Отключено', empty: 'Иконок пока нет' },
   calendar: { title: 'Календарь продлений', noEvents: 'Нет продлений', today: 'Сегодня', more: '+{n} ещё' },
   reports: {
     title: 'Отчёты', overview: 'Обзор', insights: 'Аналитика', categoryDetail: 'По категориям', recentPayments: 'Платежи',
@@ -611,7 +619,8 @@ const ru = {
   upd: {
     title: 'Версия и обновления', check: 'Проверить обновления', newVersion: 'Доступна версия v{v}', isLatest: 'Установлена последняя версия', failed: 'Ошибка проверки (нет связи с GitHub)',
     howto: 'Как обновить (данные сохраняются, авто-миграция):', view: 'Что нового', banner: 'Доступна версия v{v} — см. Настройки',
-    backupTip: 'Перед обновлением сделайте резервную копию.'
+    backupTip: 'Перед обновлением сделайте резервную копию.',
+    enableCheck: 'Включить уведомления об обновлениях', disabledHint: 'Уведомления об обновлениях отключены'
   },
   common: { loading: 'Загрузка...', save: 'Сохранить', actions: 'Действия', status: 'Статус', date: 'Дата', confirm: 'Подтвердить', cancel: 'Отмена', close: 'Закрыть' }
 }

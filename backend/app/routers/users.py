@@ -16,7 +16,7 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models import ApiToken, User
 from app.schemas import UserOut, UserUpdate
-from app.security import hash_password, verify_password
+from app.security import hash_password, session_tokens, verify_password
 
 router = APIRouter(prefix="/api/me", tags=["me"])
 
@@ -75,9 +75,10 @@ def change_password(
     if len(payload.new_password) < 6:
         raise HTTPException(400, "新密码至少 6 位")
     user.password_hash = hash_password(payload.new_password)
+    user.auth_version = (user.auth_version or 0) + 1
     db.commit()
     activity.log("account.password", "修改了登录密码", user=user, level="warn")
-    return {"ok": True}
+    return session_tokens(user)
 
 
 # ---------- 两步验证（TOTP）----------
@@ -112,9 +113,10 @@ def twofa_enable(payload: OtpIn, user: User = Depends(get_current_user), db: Ses
     if not pyotp.TOTP(user.totp_secret).verify(payload.code.strip(), valid_window=1):
         raise HTTPException(400, "验证码不正确")
     user.totp_enabled = True
+    user.auth_version = (user.auth_version or 0) + 1
     db.commit()
     activity.log("account.2fa_enable", "开启了两步验证", user=user, level="warn")
-    return {"ok": True}
+    return session_tokens(user)
 
 
 @router.post("/2fa/disable")
@@ -123,9 +125,10 @@ def twofa_disable(payload: PwdIn, user: User = Depends(get_current_user), db: Se
         raise HTTPException(400, "密码不正确")
     user.totp_enabled = False
     user.totp_secret = None
+    user.auth_version = (user.auth_version or 0) + 1
     db.commit()
     activity.log("account.2fa_disable", "关闭了两步验证", user=user, level="warn")
-    return {"ok": True}
+    return session_tokens(user)
 
 
 # ---------- API Token ----------

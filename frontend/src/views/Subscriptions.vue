@@ -29,7 +29,11 @@
       <span v-if="!manage" class="muted drag-hint">⠿ {{ t('sub.dragHint') }}</span>
     </div>
 
-    <div v-if="!subs.length" class="card muted">{{ t('dashboard.none') }}</div>
+    <div v-if="listErr" class="card err" role="alert" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+      <span>{{ listErr }}</span>
+      <button type="button" class="btn ghost sm" @click="load">{{ t('sub.retry') }}</button>
+    </div>
+    <div v-else-if="!subs.length" class="card muted">{{ t('dashboard.none') }}</div>
 
     <!-- 按分类分组 -->
     <div v-for="(g, gi) in grouped" :key="g.key" class="cat-group"
@@ -170,9 +174,9 @@
     </div>
 
     <!-- 续费确认弹窗（支持单个与批量） -->
-    <div v-if="renewTarget || renewBulk" class="modal-mask" @click.self="closeRenew">
-      <div class="modal" style="width:460px">
-        <h3>♻️ {{ t('sub.renewTitle') }}</h3>
+    <BaseModal v-if="renewTarget || renewBulk" style="width:460px" @close="closeRenew">
+      <template #default="{ titleId }">
+        <h3 :id="titleId">♻️ {{ t('sub.renewTitle') }}</h3>
         <p style="font-size:14px;line-height:1.6">
           {{ renewBulk ? t('sub.bulkRenewMsg', { n: selectedRecurring.length }) : t('sub.renewMsg', { name: renewTarget.name }) }}
         </p>
@@ -191,33 +195,33 @@
           </div>
         </label>
         <div class="row" style="justify-content:flex-end;margin-top:16px">
-          <button class="btn ghost" @click="closeRenew">{{ t('sub.cancel') }}</button>
-          <button class="btn" :disabled="renewing" @click="confirmRenew">{{ t('sub.confirm') }}</button>
+          <button type="button" class="btn ghost" @click="closeRenew">{{ t('sub.cancel') }}</button>
+          <button type="button" class="btn" :disabled="renewing" @click="confirmRenew">{{ t('sub.confirm') }}</button>
         </div>
-      </div>
-    </div>
+      </template>
+    </BaseModal>
 
     <!-- 删除确认（需验证密码；支持单个与批量） -->
-    <div v-if="delTarget || delBulk" class="modal-mask" @click.self="closeDelete">
-      <div class="modal" style="width:420px">
-        <h3>🗑️ {{ t('sub.deleteTitle') }}</h3>
+    <BaseModal v-if="delTarget || delBulk" style="width:420px" @close="closeDelete">
+      <template #default="{ titleId }">
+        <h3 :id="titleId">🗑️ {{ t('sub.deleteTitle') }}</h3>
         <p style="font-size:14px;line-height:1.6">
           {{ delBulk ? t('sub.bulkDeleteTip', { n: selected.size }) : t('sub.deletePwdTip', { name: delTarget.name }) }}
         </p>
         <input v-model="delPwd" type="password" :placeholder="t('sub.pwdPh')" @keyup.enter="confirmDelete" />
-        <p v-if="delErr" class="err">{{ delErr }}</p>
+        <p v-if="delErr" class="err" role="alert">{{ delErr }}</p>
         <div class="row" style="justify-content:flex-end;margin-top:16px">
-          <button class="btn ghost" @click="closeDelete">{{ t('sub.cancel') }}</button>
-          <button class="btn danger" :disabled="deleting || !delPwd" @click="confirmDelete">{{ t('sub.delete') }}</button>
+          <button type="button" class="btn ghost" @click="closeDelete">{{ t('sub.cancel') }}</button>
+          <button type="button" class="btn danger" :disabled="deleting || !delPwd" @click="confirmDelete">{{ t('sub.delete') }}</button>
         </div>
-      </div>
-    </div>
+      </template>
+    </BaseModal>
 
     <!-- 添加/编辑订阅 -->
-    <div v-if="showForm" class="modal-mask" @click.self="showForm = false">
-      <div class="modal sub-form-modal">
+    <BaseModal v-if="showForm" class="sub-form-modal" @close="showForm = false">
+      <template #default="{ titleId }">
         <div class="modal-head">
-          <h3>{{ form.id ? t('sub.edit') : t('sub.add') }}</h3>
+          <h3 :id="titleId">{{ form.id ? t('sub.edit') : t('sub.add') }}</h3>
           <button type="button" class="icon-btn" :aria-label="t('common.close')" @click="showForm = false">✕</button>
         </div>
 
@@ -231,7 +235,7 @@
               </div>
               <div class="svc-name-wrap">
                 <label>{{ t('sub.name') }}</label>
-                <input v-model="form.name" @input="onNameInput" autocomplete="off" />
+                <input v-model="form.name" @input="onNameInput" @keydown.esc="onNameEsc" autocomplete="off" />
                 <div v-if="suggestions.length" class="suggest">
                   <div v-for="s in suggestions" :key="s.slug" class="suggest-i" @click="pickService(s)">
                     <img :src="s.icon" class="ico" /> {{ s.name }}
@@ -261,7 +265,7 @@
 
             <button type="button" class="btn ghost sm" style="margin-top:8px" @click="openBrowser">📚 {{ t('sub.browse') }}</button>
 
-            <details class="icon-lib">
+            <details class="icon-lib" @toggle="onIconDetailsToggle">
               <summary>{{ t('sub.icon') }} — {{ t('sub.iconLibrary') }} / URL / {{ t('sub.uploadIcon') }}</summary>
               <input v-model="form.icon" placeholder="🔖 emoji / /static/... / https://..." style="margin:8px 0" />
               <div class="row icon-url-row" style="margin-bottom:8px">
@@ -272,11 +276,18 @@
                 </label>
               </div>
               <input v-model="iconSearch" class="icon-search" :placeholder="t('sub.iconSearchPh')" type="search" />
-              <div class="lib-grid">
-                <img v-for="it in filteredIconLib" :key="it.slug" :src="it.icon" :title="`${it.name} · ${it.domain}`"
-                     loading="lazy" decoding="async" class="lib-ico" @click="form.icon = it.icon" />
+              <div v-if="iconLibLoading" class="muted icon-empty">{{ t('common.loading') }}</div>
+              <div v-else-if="iconLibErr" class="muted icon-empty">
+                {{ iconLibErr }}
+                <button type="button" class="btn ghost sm" style="margin-left:8px" @click="ensureIconLibrary(true)">{{ t('sub.retry') }}</button>
               </div>
-              <div v-if="!filteredIconLib.length" class="muted icon-empty">{{ t('sub.iconSearchEmpty') }}</div>
+              <template v-else>
+                <div class="lib-grid">
+                  <img v-for="it in filteredIconLib" :key="it.slug" :src="it.icon" :title="`${it.name} · ${it.domain}`"
+                       loading="lazy" decoding="async" class="lib-ico" @click="form.icon = it.icon" />
+                </div>
+                <div v-if="!filteredIconLib.length" class="muted icon-empty">{{ t('sub.iconSearchEmpty') }}</div>
+              </template>
             </details>
           </div>
 
@@ -456,20 +467,20 @@
         </div>
 
         <div class="modal-foot">
-          <p v-if="formErr" class="err" style="margin:0 0 8px">{{ formErr }}</p>
+          <p v-if="formErr" class="err" role="alert" style="margin:0 0 8px">{{ formErr }}</p>
           <div class="modal-foot-btns">
             <button type="button" class="btn ghost" @click="showForm = false">{{ t('sub.cancel') }}</button>
             <button type="button" class="btn" :disabled="saving" @click="save">{{ t('sub.save') }}</button>
           </div>
         </div>
-      </div>
-    </div>
+      </template>
+    </BaseModal>
 
     <!-- 按分类浏览服务库 -->
-    <div v-if="showBrowser" class="modal-mask browser" @click.self="showBrowser = false">
-      <div class="modal sub-form-modal">
+    <BaseModal v-if="showBrowser" mask-class="browser" class="sub-form-modal" @close="showBrowser = false">
+      <template #default="{ titleId }">
         <div class="modal-head">
-          <h3>📚 {{ t('sub.browseTitle') }}</h3>
+          <h3 :id="titleId">📚 {{ t('sub.browseTitle') }}</h3>
           <button type="button" class="btn ghost sm" @click="showBrowser = false">{{ t('common.close') }}</button>
         </div>
         <div class="browser-search">
@@ -497,18 +508,25 @@
           </div>
         </div>
         <div ref="browserResults" class="modal-body">
-          <div v-for="g in groupedLib" :key="g.key" class="lib-group">
-            <div v-if="!browserCategory" class="lib-group-t">{{ g.label }}</div>
-            <div class="svc-grid">
-              <button v-for="s in g.items" :key="s.slug" type="button" class="svc" :title="s.name" @click="pickFromBrowser(s)">
-                <img :src="s.icon" alt="" loading="lazy" decoding="async" class="svc-ico" /> <span>{{ s.name }}</span>
-              </button>
-            </div>
+          <div v-if="iconLibLoading" class="muted" role="status">{{ t('common.loading') }}</div>
+          <div v-else-if="iconLibErr" class="muted" role="alert">
+            {{ iconLibErr }}
+            <button type="button" class="btn ghost sm" style="margin-left:8px" @click="ensureIconLibrary(true)">{{ t('sub.retry') }}</button>
           </div>
-          <p v-if="!groupedLib.length" class="muted" role="status">{{ t('sub.serviceSearchEmpty') }}</p>
+          <template v-else>
+            <div v-for="g in groupedLib" :key="g.key" class="lib-group">
+              <div v-if="!browserCategory" class="lib-group-t">{{ g.label }}</div>
+              <div class="svc-grid">
+                <button v-for="s in g.items" :key="s.slug" type="button" class="svc" :title="s.name" @click="pickFromBrowser(s)">
+                  <img :src="s.icon" alt="" loading="lazy" decoding="async" class="svc-ico" /> <span>{{ s.name }}</span>
+                </button>
+              </div>
+            </div>
+            <p v-if="!groupedLib.length" class="muted" role="status">{{ t('sub.serviceSearchEmpty') }}</p>
+          </template>
         </div>
-      </div>
-    </div>
+      </template>
+    </BaseModal>
 
     <div class="toast-wrap">
       <div v-for="tst in toasts" :key="tst.id" class="toast" :class="tst.type">{{ tst.msg }}</div>
@@ -519,18 +537,28 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import api from '../api'
 import { useAuth } from '../stores/auth'
 import { icon } from '../icons'
+import BaseModal from '../components/BaseModal.vue'
 
 const { t, te } = useI18n()
 const auth = useAuth()
+const route = useRoute()
+const router = useRouter()
 const subs = ref([])
 const currencies = ref([])
 const categories = ref([])
 const methods = ref([])
 const bundles = ref([])
 const iconLib = ref([])
+const iconLibLoaded = ref(false)
+const iconLibLoading = ref(false)
+const iconLibErr = ref('')
+const listErr = ref('')
+let loadSeq = 0
+let iconLibPromise = null
 const filter = ref('')
 const showForm = ref(false)
 const formErr = ref('')
@@ -914,20 +942,72 @@ function askBulkDelete() {
   delErr.value = ''
 }
 
+async function ensureIconLibrary(force = false) {
+  if (!force && iconLibLoaded.value) return
+  if (iconLibPromise) return iconLibPromise
+  iconLibLoading.value = true
+  iconLibErr.value = ''
+  iconLibPromise = api.get('/api/icons/library')
+    .then(({ data }) => {
+      iconLib.value = data || []
+      iconLibLoaded.value = true
+    })
+    .catch((e) => {
+      iconLibErr.value = e.response?.data?.detail || t('sub.iconLibFailed')
+    })
+    .finally(() => {
+      iconLibLoading.value = false
+      iconLibPromise = null
+    })
+  return iconLibPromise
+}
+
+function onIconDetailsToggle(e) {
+  if (e?.target?.open) ensureIconLibrary()
+}
+
 async function load() {
+  const seq = ++loadSeq
+  listErr.value = ''
   const params = filter.value ? { billing_type: filter.value } : {}
-  const { data } = await api.get('/api/subscriptions', { params })
-  subs.value = data
-  const valid = new Set(data.map((s) => s.id))
-  for (const id of [...selected]) if (!valid.has(id)) selected.delete(id)
-  rebuild()
+  try {
+    const { data } = await api.get('/api/subscriptions', { params })
+    if (seq !== loadSeq) return
+    subs.value = data
+    const valid = new Set(data.map((s) => s.id))
+    for (const id of [...selected]) if (!valid.has(id)) selected.delete(id)
+    rebuild()
+  } catch (e) {
+    if (seq !== loadSeq) return
+    listErr.value = e.response?.data?.detail || t('sub.listLoadFailed')
+    toast(listErr.value, 'err')
+  }
 }
 function setFilter(f) { filter.value = f; load() }
+
+async function openEditFromQuery() {
+  const raw = route.query.edit
+  if (!raw) return
+  const targetId = Number(Array.isArray(raw) ? raw[0] : raw)
+  const nextQuery = { ...route.query }
+  delete nextQuery.edit
+  router.replace({ query: nextQuery })
+  if (!Number.isFinite(targetId)) return
+  let target = subs.value.find((s) => s.id === targetId)
+  if (!target) {
+    try {
+      const { data } = await api.get('/api/subscriptions')
+      target = (data || []).find((s) => s.id === targetId)
+    } catch { /* ignore */ }
+  }
+  if (target) openEdit(target)
+}
 
 function openNew() {
   form.value = blank(); formErr.value = ''; bundleMode.value = 'none'
   newBundleName.value = ''; suggestions.value = []; iconSearch.value = ''; showForm.value = true
   recomputeNext()
+  ensureIconLibrary()
 }
 function openEdit(s) {
   suppressAuto = true
@@ -942,13 +1022,27 @@ function openEdit(s) {
   bundleMode.value = s.bundle_id ? 'join' : 'none'
   newBundleName.value = ''
   showForm.value = true
+  ensureIconLibrary()
   nextTick(() => { suppressAuto = false })
 }
 
-function onNameInput() {
+function onNameEsc(e) {
+  if (suggestions.value.length) {
+    e.stopPropagation()
+    suggestions.value = []
+  }
+}
+
+async function onNameInput() {
   const q = (form.value.name || '').toLowerCase().trim()
-  suggestions.value = q.length < 1 ? []
-    : iconLib.value.filter((s) => s.name.toLowerCase().includes(q)).slice(0, 6)
+  if (q.length < 1) {
+    suggestions.value = []
+    return
+  }
+  if (!iconLibLoaded.value) await ensureIconLibrary()
+  const latest = (form.value.name || '').toLowerCase().trim()
+  suggestions.value = latest.length < 1 ? []
+    : iconLib.value.filter((s) => s.name.toLowerCase().includes(latest)).slice(0, 6)
 }
 const filteredIconLib = computed(() => {
   const q = iconSearch.value.trim().toLowerCase()
@@ -991,6 +1085,7 @@ function openBrowser() {
   browserQ.value = ''
   browserCategory.value = ''
   showBrowser.value = true
+  ensureIconLibrary()
 }
 const browserGroups = computed(() => {
   const groups = new Map()
@@ -1047,10 +1142,19 @@ function addMember() {
 }
 
 async function importIconUrl() {
-  if (!iconUrl.value.trim()) return
+  const url = iconUrl.value.trim()
+  if (!url) return
   try {
-    const { data } = await api.post('/api/icons/from-url', { url: iconUrl.value.trim() })
+    const defaultName = (form.value.name || '').trim()
+    const payload = { url }
+    if (defaultName) payload.library_name = defaultName
+    if (form.value.url) payload.domain = form.value.url
+    const { data } = await api.post('/api/icons/from-url', payload)
     form.value.icon = data.url; iconUrl.value = ''
+    if (data.item) {
+      iconLib.value.push(data.item)
+      toast(t('sub.iconSavedToLibrary'))
+    }
   } catch (e) { formErr.value = e.response?.data?.detail || 'Error' }
 }
 async function uploadIcon(e) {
@@ -1205,20 +1309,25 @@ async function confirmDelete() {
   }
 }
 
+watch(() => route.query.edit, (val) => {
+  if (val) openEditFromQuery()
+})
+
 onMounted(async () => {
-  const [c, cat, m, b, lib] = await Promise.all([
+  const listTask = load()
+  const [c, cat, m, b] = await Promise.allSettled([
     api.get('/api/currencies'),
     api.get('/api/categories'),
     api.get('/api/payment-methods'),
-    api.get('/api/bundles'),
-    api.get('/api/icons/library')
+    api.get('/api/bundles')
   ])
-  currencies.value = c.data
-  categories.value = cat.data
-  methods.value = m.data
-  bundles.value = b.data
-  iconLib.value = lib.data
-  load()
+  if (c.status === 'fulfilled') currencies.value = c.value.data
+  if (cat.status === 'fulfilled') categories.value = cat.value.data
+  if (m.status === 'fulfilled') methods.value = m.value.data
+  if (b.status === 'fulfilled') bundles.value = b.value.data
+  await listTask
+  rebuild()
+  await openEditFromQuery()
 })
 </script>
 

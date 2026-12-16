@@ -551,6 +551,7 @@ def import_all(
                 if meta.get("totp_enabled") and meta.get("totp_secret"):
                     target.totp_enabled = True
                     target.totp_secret = _s(meta["totp_secret"], 64)
+            target.auth_version = (target.auth_version or 0) + 1
 
             # 恢复该用户的通知渠道配置（旧备份无此字段则跳过）
             if isinstance(meta.get("notify_config"), dict):

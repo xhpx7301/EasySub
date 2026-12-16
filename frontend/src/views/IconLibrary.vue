@@ -35,11 +35,13 @@
       </div>
     </div>
 
-    <div v-if="showForm" class="modal-mask" @click.self="showForm = false">
-      <div class="modal icon-form">
-        <h3>{{ editing ? t('icons.editTitle') : t('icons.addTitle') }}</h3>
+    <BaseModal v-if="showForm" class="icon-form" @close="showForm = false">
+      <template #default="{ titleId }">
+        <h3 :id="titleId">{{ editing ? t('icons.editTitle') : t('icons.addTitle') }}</h3>
         <label>{{ t('icons.name') }}</label>
         <input v-model="form.name" maxlength="128" />
+        <label>{{ t('icons.slug') }}</label>
+        <input v-model="form.slug" :placeholder="t('icons.slugPh')" maxlength="128" />
         <label>{{ t('icons.domain') }}</label>
         <input v-model="form.domain" placeholder="example.com" maxlength="255" />
         <label>{{ t('icons.category') }}</label>
@@ -48,21 +50,32 @@
         </select>
         <label>{{ t('icons.iconUrl') }}</label>
         <input v-model="form.icon_url" placeholder="/static/icons/... or https://..." />
+        <div class="row icon-import-row">
+          <input v-model="remoteUrl" :placeholder="t('icons.importUrlPh')" />
+          <button type="button" class="btn ghost sm" :disabled="importing || !remoteUrl.trim()" @click="importUrl">
+            {{ t('icons.importUrlBtn') }}
+          </button>
+        </div>
+        <div v-if="isLocalStaticIcon" class="local-rename-box">
+          <label>{{ t('icons.localFilename') }}</label>
+          <input v-model="form.local_filename" placeholder="gemini.png" maxlength="120" />
+          <small class="muted">{{ t('icons.localFilenameHint') }}</small>
+        </div>
         <div class="row icon-upload-row">
           <label class="btn ghost sm">{{ t('icons.upload') }}
             <input type="file" accept="image/*" hidden @change="upload" />
           </label>
-          <img v-if="form.icon_url" :src="form.icon_url" class="icon-form-preview" @error="onImageError" />
+          <img v-if="form.icon_url" :key="form.icon_url" :src="form.icon_url" class="icon-form-preview" @error="onImageError" />
         </div>
         <label class="switch"><input v-model="form.is_enabled" type="checkbox" /> <span>{{ t('icons.enabled') }}</span></label>
-        <label v-if="auth.user?.is_admin && !editing" class="switch"><input v-model="form.global_item" type="checkbox" /> <span>{{ t('icons.globalNew') }}</span></label>
-        <p v-if="error" class="err">{{ error }}</p>
+        <label v-if="auth.user?.is_admin" class="switch"><input v-model="form.global_item" type="checkbox" /> <span>{{ t('icons.globalNew') }}</span></label>
+        <p v-if="error" class="err" role="alert">{{ error }}</p>
         <div class="row form-actions">
-          <button class="btn ghost" @click="showForm = false">{{ t('common.cancel') }}</button>
-          <button class="btn" :disabled="saving" @click="save">{{ t('common.save') }}</button>
+          <button type="button" class="btn ghost" @click="showForm = false">{{ t('common.cancel') }}</button>
+          <button type="button" class="btn" :disabled="saving" @click="save">{{ t('common.save') }}</button>
         </div>
-      </div>
-    </div>
+      </template>
+    </BaseModal>
 
     <p v-if="message" class="ok">{{ message }}</p>
   </div>
@@ -73,6 +86,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import api from '../api'
 import { useAuth } from '../stores/auth'
+import BaseModal from '../components/BaseModal.vue'
 
 const { t } = useI18n()
 const auth = useAuth()
@@ -82,11 +96,23 @@ const search = ref('')
 const scope = ref('all')
 const loading = ref(true)
 const saving = ref(false)
+const importing = ref(false)
+const remoteUrl = ref('')
 const showForm = ref(false)
 const editing = ref(null)
 const error = ref('')
 const message = ref('')
-const form = reactive({ name: '', domain: '', category: 'other', icon_url: '', is_enabled: true, global_item: false })
+const form = reactive({
+  name: '', slug: '', domain: '', category: 'other',
+  icon_url: '', local_filename: '', is_enabled: true, global_item: false
+})
+
+const isLocalStaticIcon = computed(() => String(form.icon_url || '').startsWith('/static/icons/'))
+function extractLocalFilename(url) {
+  const raw = String(url || '')
+  if (!raw.startsWith('/static/icons/')) return ''
+  return raw.slice('/static/icons/'.length).split('?')[0]
+}
 
 const filteredItems = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -112,30 +138,71 @@ async function load() {
 }
 
 function resetForm() {
-  Object.assign(form, { name: '', domain: '', category: 'other', icon_url: '', is_enabled: true, global_item: false })
+  Object.assign(form, {
+    name: '', slug: '', domain: '', category: 'other',
+    icon_url: '', local_filename: '', is_enabled: true, global_item: false
+  })
+  remoteUrl.value = ''
   error.value = ''
 }
 function openNew() { editing.value = null; resetForm(); showForm.value = true }
 function openEdit(item) {
   editing.value = item
-  Object.assign(form, { name: item.name, domain: item.domain, category: item.category, icon_url: item.icon_url, is_enabled: item.is_enabled, global_item: item.is_global })
+  Object.assign(form, {
+    name: item.name,
+    slug: item.slug || '',
+    domain: item.domain || '',
+    category: item.category || 'other',
+    icon_url: item.icon_url || '',
+    local_filename: item.local_filename || extractLocalFilename(item.icon_url),
+    is_enabled: item.is_enabled,
+    global_item: item.is_global
+  })
+  remoteUrl.value = ''
   error.value = ''; showForm.value = true
 }
 async function upload(event) {
   const file = event.target.files?.[0]
   if (!file) return
+  error.value = ''
   try {
     const data = new FormData()
     data.append('file', file)
     const response = await api.post('/api/icons/upload', data)
     form.icon_url = response.data.url
+    form.local_filename = extractLocalFilename(response.data.url)
   } catch (e) { error.value = e.response?.data?.detail || 'Error' }
   event.target.value = ''
+}
+async function importUrl() {
+  const url = remoteUrl.value.trim()
+  if (!url || importing.value) return
+  importing.value = true
+  error.value = ''
+  try {
+    const response = await api.post('/api/icons/from-url', { url })
+    form.icon_url = response.data.url
+    form.local_filename = extractLocalFilename(response.data.url)
+    remoteUrl.value = ''
+  } catch (e) {
+    error.value = e.response?.data?.detail || 'Error'
+  } finally {
+    importing.value = false
+  }
 }
 async function save() {
   error.value = ''; saving.value = true
   try {
-    const payload = { ...form }
+    const payload = {
+      name: form.name,
+      slug: form.slug.trim() || null,
+      domain: form.domain,
+      category: form.category,
+      icon_url: form.icon_url,
+      local_filename: isLocalStaticIcon.value ? (form.local_filename.trim() || null) : null,
+      is_enabled: form.is_enabled,
+      global_item: form.global_item
+    }
     const response = editing.value
       ? await api.put(`/api/icons/manage/${editing.value.id}`, payload)
       : await api.post('/api/icons/manage', payload)
@@ -144,8 +211,9 @@ async function save() {
       if (index >= 0) items.value[index] = response.data
     } else items.value.push(response.data)
     showForm.value = false
-    message.value = t('icons.saved')
-    setTimeout(() => { message.value = '' }, 2500)
+    const synced = Number(response.data?.updated_subscriptions || 0)
+    message.value = synced > 0 ? t('icons.savedSynced', { n: synced }) : t('icons.saved')
+    setTimeout(() => { message.value = '' }, 3200)
   } catch (e) { error.value = e.response?.data?.detail || 'Error' }
   finally { saving.value = false }
 }
@@ -181,8 +249,12 @@ onMounted(load)
 .icon-item-actions { display: flex; gap: 5px; flex-shrink: 0; }
 .tag.global { background: var(--primary-soft); color: var(--primary); }
 .tag.personal { background: var(--surface-2); color: var(--text-soft); }
-.icon-form { max-width: 520px; }
-.icon-upload-row { align-items: center; gap: 10px; margin: 8px 0 12px; }
+.icon-form { max-width: 540px; }
+.icon-import-row { align-items: center; gap: 8px; margin-top: 8px; }
+.icon-import-row input { flex: 1; min-width: 0; }
+.local-rename-box { margin-top: 8px; }
+.local-rename-box small { display: block; font-size: 12px; margin-top: 3px; }
+.icon-upload-row { align-items: center; gap: 10px; margin: 10px 0 12px; }
 .icon-form-preview { width: 40px; height: 40px; object-fit: contain; border: 1px solid var(--border); border-radius: 8px; }
 .form-actions { justify-content: flex-end; margin-top: 18px; }
 .switch { display: flex; align-items: center; gap: 6px; width: auto; margin: 8px 0 0; }

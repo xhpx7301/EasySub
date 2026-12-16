@@ -7,6 +7,7 @@ from app.models import SystemSetting
 
 REGISTRATION_ENABLED_KEY = "registration_enabled"
 REQUIRE_ADMIN_APPROVAL_KEY = "require_admin_approval"
+UPDATE_CHECK_ENABLED_KEY = "update_check_enabled"
 
 
 def get_bool(db: Session, key: str, default: bool) -> bool:

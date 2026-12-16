@@ -34,6 +34,7 @@ _COLUMNS = [
     ("subscriptions", "billing_anchor_day", "INT NULL"),
     ("users", "totp_secret", "VARCHAR(64) NULL"),
     ("users", "totp_enabled", "TINYINT(1) NOT NULL DEFAULT 0"),
+    ("users", "auth_version", "INT NOT NULL DEFAULT 0"),
     ("notification_log", "event_key", "VARCHAR(160) NULL"),
     ("notification_log", "rule_label", "VARCHAR(64) NULL"),
 ]

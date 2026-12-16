@@ -28,7 +28,7 @@ from email.message import EmailMessage
 
 import httpx
 
-from app import crypto
+from app import crypto, outbound
 from app.services import telegram
 
 _WECOM_TEXT_LIMIT = 2048
@@ -48,7 +48,7 @@ _SECRET_FIELDS = {
 # ---- 渠道默认配置 ---------------------------------------------------------- #
 _DEFAULTS = {
     "telegram": {"enabled": False, "bot_token": "", "chat_id": "", "admin_id": "",
-                 "api_base": "", "proxy": ""},
+                 "api_base": "", "proxy": "", "disable_web_page_preview": False},
     "feishu": {"enabled": False, "app_id": "", "app_secret": "", "chat_ids": ""},
     "qq": {"enabled": False, "app_id": "", "app_secret": "", "group_ids": "", "user_ids": ""},
     "bark": {"enabled": False, "urls": [], "group": "", "level": "active", "icon": ""},
@@ -152,6 +152,7 @@ def _send_telegram(conf: dict, subject: str, text: str) -> None:
     telegram.send_message(
         chat_id, text, token=token,
         api_base=conf.get("api_base") or None, proxy=conf.get("proxy") or None,
+        disable_web_page_preview=bool(conf.get("disable_web_page_preview")),
     )
 
 
@@ -160,7 +161,7 @@ def _send_feishu(conf: dict, subject: str, text: str) -> None:
     chat_ids = _split(conf.get("chat_ids", ""))
     if not app_id or not secret or not chat_ids:
         raise RuntimeError("飞书未配置 App ID / Secret / Chat IDs")
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         r = c.post(
             "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
             json={"app_id": app_id, "app_secret": secret},
@@ -192,7 +193,7 @@ def _send_qq(conf: dict, subject: str, text: str) -> None:
     if not groups and not users:
         raise RuntimeError("QQ 未填写任何群聊或私聊 OpenID")
     body_text = f"{subject}\n\n{text}" if subject else text
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         r = c.post("https://bots.qq.com/app/getAppAccessToken",
                    json={"appId": app_id, "clientSecret": secret})
         r.raise_for_status()
@@ -223,7 +224,7 @@ def _send_bark(conf: dict, subject: str, text: str) -> None:
         payload["level"] = conf["level"]
     if conf.get("icon"):
         payload["icon"] = conf["icon"]
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         for url in urls:
             resp = c.post(url.rstrip("/"), json=payload)
             resp.raise_for_status()
@@ -246,12 +247,12 @@ def _send_email(conf: dict, subject: str, text: str) -> None:
     user, pwd = conf.get("username"), conf.get("password")
     if conf.get("ssl"):
         ctx = ssl.create_default_context()
-        with smtplib.SMTP_SSL(host, port, timeout=20, context=ctx) as s:
+        with outbound.CheckedSMTPSSL(host, port, timeout=20, context=ctx) as s:
             if user:
                 s.login(user, pwd)
             s.send_message(msg)
     else:
-        with smtplib.SMTP(host, port, timeout=20) as s:
+        with outbound.CheckedSMTP(host, port, timeout=20) as s:
             try:
                 s.starttls(context=ssl.create_default_context())
             except smtplib.SMTPException:
@@ -271,7 +272,7 @@ def _send_pushplus(conf: dict, subject: str, text: str) -> None:
         body["topic"] = conf["topic"]
     if conf.get("channel"):
         body["channel"] = conf["channel"]
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         resp = c.post("https://www.pushplus.plus/send", json=body)
         resp.raise_for_status()
         data = resp.json()
@@ -310,7 +311,7 @@ def _send_webhook(conf: dict, subject: str, text: str, event: str = "reminder") 
     for url in urls:
         for attempt in range(retries + 1):
             try:
-                with httpx.Client(timeout=timeout) as c:
+                with outbound.client(timeout=timeout) as c:
                     resp = c.post(url, content=raw, headers=headers)
                     resp.raise_for_status()
                 last_err = None
@@ -325,7 +326,7 @@ def _send_serverchan(conf: dict, subject: str, text: str) -> None:
     key = conf.get("sendkey")
     if not key:
         raise RuntimeError("Server酱未配置 SendKey")
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         r = c.post(f"https://sctapi.ftqq.com/{key}.send",
                    data={"title": subject or "省心订阅 EasySub", "desp": text})
         r.raise_for_status()
@@ -373,7 +374,7 @@ def wecom_token(conf: dict, force: bool = False) -> str:
     hit = _WECOM_TOKENS.get(key)
     if hit and not force and hit[1] > time.time():
         return hit[0]
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         r = c.get(f"{base}/cgi-bin/gettoken",
                   params={"corpid": corp_id, "corpsecret": secret})
         r.raise_for_status()
@@ -397,7 +398,7 @@ def wecom_agent_info(conf: dict) -> dict:
     base = wecom_api_base(conf)
     for attempt in (0, 1):
         token = wecom_token(conf, force=bool(attempt))
-        with httpx.Client(timeout=15) as c:
+        with outbound.client(timeout=15) as c:
             r = c.get(f"{base}/cgi-bin/agent/get",
                       params={"access_token": token, "agentid": agent_id})
             r.raise_for_status()
@@ -469,7 +470,7 @@ def _send_wecom_robot(conf: dict, subject: str, text: str) -> None:
     payload = _wecom_payload(conf, subject, text)
     if payload["msgtype"] == "textcard":  # 群机器人不支持 textcard，降级为 text
         payload = _wecom_payload({**conf, "msg_type": "text"}, subject, text)
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         r = c.post(url, json=payload)
         r.raise_for_status()
         data = r.json()
@@ -494,7 +495,7 @@ def _send_wecom_app(conf: dict, subject: str, text: str) -> None:
     base = wecom_api_base(conf)
     for attempt in (0, 1):  # token 失效时强制刷新重试一次
         token = wecom_token(conf, force=bool(attempt))
-        with httpx.Client(timeout=15) as c:
+        with outbound.client(timeout=15) as c:
             r = c.post(f"{base}/cgi-bin/message/send",
                        params={"access_token": token}, json=payload)
             r.raise_for_status()
@@ -542,7 +543,7 @@ def _send_dingtalk(conf: dict, subject: str, text: str) -> None:
         ))
         url = f"{url}&timestamp={ts}&sign={sign}"
     body_text = f"{subject}\n\n{text}" if subject else text
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         r = c.post(url, json={"msgtype": "text", "text": {"content": body_text}})
         r.raise_for_status()
         if r.json().get("errcode", 0) != 0:
@@ -554,7 +555,7 @@ def _send_discord(conf: dict, subject: str, text: str) -> None:
     if not url:
         raise RuntimeError("Discord 未配置 Webhook URL")
     content = f"**{subject}**\n{text}" if subject else text
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         c.post(url, json={"content": content[:_DISCORD_CONTENT_LIMIT]}).raise_for_status()
 
 
@@ -563,7 +564,7 @@ def _send_slack(conf: dict, subject: str, text: str) -> None:
     if not url:
         raise RuntimeError("Slack 未配置 Webhook URL")
     body_text = f"*{subject}*\n{text}" if subject else text
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         c.post(url, json={"text": body_text}).raise_for_status()
 
 
@@ -576,7 +577,7 @@ def _send_ntfy(conf: dict, subject: str, text: str) -> None:
     headers = {}
     if conf.get("token"):
         headers["Authorization"] = f"Bearer {conf['token']}"
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         c.post(f"{server}/{topic}", content=body.encode("utf-8"), headers=headers).raise_for_status()
 
 
@@ -585,7 +586,7 @@ def _send_gotify(conf: dict, subject: str, text: str) -> None:
     token = conf.get("token")
     if not server or not token:
         raise RuntimeError("Gotify 未配置 Server / Token")
-    with httpx.Client(timeout=15) as c:
+    with outbound.client(timeout=15) as c:
         c.post(f"{server}/message", params={"token": token},
                json={"title": subject or "省心订阅 EasySub", "message": text,
                      "priority": int(conf.get("priority") or 5)}).raise_for_status()
@@ -799,6 +800,8 @@ def dispatch_renewal_notice(user, name: str, renewed_on, next_due,
 
 def redact_error(err: Exception | str, conf: dict | None = None) -> str:
     """脱敏渠道异常信息，避免将 Bot Token / Webhook 密钥 / 密码写入响应或日志。"""
+    if isinstance(err, outbound.OutboundBlocked):
+        return str(err)[:300]
     raw = f"{type(err).__name__}: {err}" if isinstance(err, Exception) else str(err)
     if isinstance(conf, dict):
         for k, v in conf.items():

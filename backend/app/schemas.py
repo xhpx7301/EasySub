@@ -114,6 +114,10 @@ class RegistrationSettingsIn(BaseModel):
     require_admin_approval: bool
 
 
+class UpdateCheckSettingsIn(BaseModel):
+    update_check_enabled: bool
+
+
 # ---------- Subscription ----------
 class SubscriptionIn(BaseModel):
     name: str

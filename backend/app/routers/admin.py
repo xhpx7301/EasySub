@@ -85,6 +85,8 @@ def update_user(
     if payload.is_admin is not None:
         user.is_admin = payload.is_admin
     if payload.is_active is not None:
+        if user.is_active and payload.is_active is False:
+            user.auth_version = (user.auth_version or 0) + 1
         user.is_active = payload.is_active
     if payload.is_approved is not None:
         user.is_approved = payload.is_approved
@@ -94,6 +96,7 @@ def update_user(
             )
     if payload.password:
         user.password_hash = hash_password(payload.password)
+        user.auth_version = (user.auth_version or 0) + 1
     db.commit()
     db.refresh(user)
     return _to_out(db, user)

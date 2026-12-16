@@ -217,14 +217,24 @@
       <h3>🚀 {{ t('upd.title') }}</h3>
       <div class="row" style="align-items:center;gap:12px;flex-wrap:wrap">
         <span>{{ t('sys.version') }}：<b>v{{ sys?.version }}</b></span>
-        <button class="btn ghost sm" :disabled="updChecking" @click="checkUpdate(true)">🔄 {{ t('upd.check') }}</button>
-        <span v-if="upd && !upd.error">
-          <b v-if="upd.update_available" class="ok">🎉 {{ t('upd.newVersion', { v: upd.latest }) }}</b>
-          <b v-else-if="upd.latest" style="color:var(--success)">✓ {{ t('upd.isLatest') }}</b>
-        </span>
-        <span v-else-if="upd && upd.error" class="muted" style="font-size:12px">{{ t('upd.failed') }}</span>
+        <template v-if="updateCheckEnabled">
+          <button class="btn ghost sm" :disabled="updChecking" @click="checkUpdate(true)">🔄 {{ t('upd.check') }}</button>
+          <span v-if="upd && !upd.error">
+            <b v-if="upd.update_available" class="ok">🎉 {{ t('upd.newVersion', { v: upd.latest }) }}</b>
+            <b v-else-if="upd.latest" style="color:var(--success)">✓ {{ t('upd.isLatest') }}</b>
+          </span>
+          <span v-else-if="upd && upd.error" class="muted" style="font-size:12px">{{ t('upd.failed') }}</span>
+        </template>
+        <span v-else class="muted" style="font-size:12px">{{ t('upd.disabledHint') }}</span>
       </div>
-      <div v-if="upd && upd.update_available" class="upd-box">
+      <div v-if="auth.user?.is_admin" class="row" style="align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap">
+        <label class="rb" style="margin:0;cursor:pointer">
+          <input type="checkbox" :checked="updateCheckEnabled" :disabled="updateCheckSaving" @change="toggleUpdateCheck($event.target.checked)" />
+          <span>{{ t('upd.enableCheck') }}</span>
+        </label>
+        <span v-if="updateCheckMsg" :class="updateCheckOk ? 'ok' : 'err'">{{ updateCheckMsg }}</span>
+      </div>
+      <div v-if="updateCheckEnabled && upd && upd.update_available" class="upd-box">
         <p style="font-size:13px;margin:0 0 6px">{{ t('upd.howto') }}
           <a :href="upd.release_url" target="_blank" rel="noopener">{{ t('upd.view') }} →</a></p>
         <code>docker compose -f docker-compose.hub.yml pull &amp;&amp; docker compose -f docker-compose.hub.yml up -d</code>
@@ -288,10 +298,41 @@ const autobk = ref(null)
 
 const upd = ref(null)
 const updChecking = ref(false)
+const updateCheckEnabled = ref(false)
+const updateCheckSaving = ref(false)
+const updateCheckMsg = ref('')
+const updateCheckOk = ref(false)
 async function checkUpdate(force = false) {
   updChecking.value = true
-  try { upd.value = (await api.get('/api/system/version-check', { params: force === true ? { refresh: true } : {} })).data }
-  catch { /* ignore */ } finally { updChecking.value = false }
+  try {
+    const { data } = await api.get('/api/system/version-check', { params: force === true ? { refresh: true } : {} })
+    upd.value = data
+    updateCheckEnabled.value = !!data.enabled
+  } catch { /* ignore */ } finally { updChecking.value = false }
+}
+async function toggleUpdateCheck(enabled) {
+  updateCheckSaving.value = true
+  updateCheckMsg.value = ''
+  try {
+    const { data } = await api.put('/api/system/update-check-settings', { update_check_enabled: !!enabled })
+    updateCheckEnabled.value = !!data.update_check_enabled
+    if (sys.value) sys.value.update_check_enabled = updateCheckEnabled.value
+    if (updateCheckEnabled.value) await checkUpdate(true)
+    else upd.value = null
+    updateCheckOk.value = true
+    updateCheckMsg.value = t('settings.saved')
+    setTimeout(() => { updateCheckMsg.value = '' }, 2500)
+  } catch (e) {
+    updateCheckOk.value = false
+    updateCheckMsg.value = e.response?.data?.detail || 'Error'
+  } finally {
+    updateCheckSaving.value = false
+  }
+}
+
+function storeSessionTokens(data) {
+  if (data?.access_token) localStorage.setItem('access_token', data.access_token)
+  if (data?.refresh_token) localStorage.setItem('refresh_token', data.refresh_token)
 }
 
 const ns = auth.user?.notify_settings || {}
@@ -317,7 +358,8 @@ async function twofaSetup() {
 }
 async function twofaEnable() {
   try {
-    await api.post('/api/me/2fa/enable', { code: twofa.code })
+    const { data } = await api.post('/api/me/2fa/enable', { code: twofa.code })
+    storeSessionTokens(data)
     twofa.qr = ''; twofa.secret = ''; twofa.code = ''
     await auth.fetchMe(); secOk.value = true; secMsg.value = t('sec.enabledOk')
   } catch (e) { secOk.value = false; secMsg.value = e.response?.data?.detail || 'Error' }
@@ -325,8 +367,11 @@ async function twofaEnable() {
 async function twofaDisable() {
   const pw = window.prompt(t('sec.enterPwd'))
   if (!pw) return
-  try { await api.post('/api/me/2fa/disable', { password: pw }); await auth.fetchMe(); secOk.value = true; secMsg.value = t('sec.disabledOk') }
-  catch (e) { secOk.value = false; secMsg.value = e.response?.data?.detail || 'Error' }
+  try {
+    const { data } = await api.post('/api/me/2fa/disable', { password: pw })
+    storeSessionTokens(data)
+    await auth.fetchMe(); secOk.value = true; secMsg.value = t('sec.disabledOk')
+  } catch (e) { secOk.value = false; secMsg.value = e.response?.data?.detail || 'Error' }
 }
 async function loadTokens() { try { tokens.value = (await api.get('/api/me/tokens')).data } catch { /* ignore */ } }
 async function createToken() {
@@ -535,7 +580,8 @@ async function saveAccount() {
 async function changePwd() {
   accMsg.value = ''
   try {
-    await api.post('/api/me/password', pwd)
+    const { data } = await api.post('/api/me/password', pwd)
+    storeSessionTokens(data)
     pwd.old_password = ''; pwd.new_password = ''
     accOk.value = true; accMsg.value = t('account.pwdOk')
   } catch (e) { accOk.value = false; accMsg.value = e.response?.data?.detail || 'Error' }
@@ -589,9 +635,10 @@ onMounted(async () => {
   currencies.value = (await api.get('/api/currencies')).data
   sys.value = (await api.get('/api/system/info')).data
   reminderScanTime.value = sys.value.reminder_scan_time || ''
+  updateCheckEnabled.value = !!sys.value.update_check_enabled
   loadRates()
   loadTokens()
-  checkUpdate()
+  if (updateCheckEnabled.value) checkUpdate()
   if (auth.user?.is_admin) {
     loadAutoBackups()
     loadRegistrationSettings()

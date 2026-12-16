@@ -20,6 +20,7 @@ from app.security import (
     create_refresh_token,
     decode_token,
     hash_password,
+    token_version,
     verify_password,
 )
 from app.services import email as email_svc
@@ -175,8 +176,8 @@ def login(
     _clear_fail(key)
     activity.log("auth.login", f"用户 {user.username} 登录", user=user)
     return TokenOut(
-        access_token=create_access_token(user.id),
-        refresh_token=create_refresh_token(user.id),
+        access_token=create_access_token(user.id, user.auth_version or 0),
+        refresh_token=create_refresh_token(user.id, user.auth_version or 0),
     )
 
 
@@ -220,6 +221,7 @@ def reset_password(payload: ResetIn, db: Session = Depends(get_db)):
     if len(payload.new_password) < 6:
         raise HTTPException(400, "新密码至少 6 位")
     user.password_hash = hash_password(payload.new_password)
+    user.auth_version = (user.auth_version or 0) + 1
     user.email_code = None
     user.email_code_expires = None
     db.commit()
@@ -231,11 +233,12 @@ def reset_password(payload: ResetIn, db: Session = Depends(get_db)):
 @router.post("/refresh", response_model=TokenOut)
 def refresh(payload: "RefreshIn", db: Session = Depends(get_db)):
     user_id = decode_token(payload.refresh_token, "refresh")
-    if user_id is None or db.get(User, user_id) is None:
+    user = db.get(User, user_id) if user_id is not None else None
+    if user is None or not user.is_active or token_version(payload.refresh_token) != (user.auth_version or 0):
         raise HTTPException(401, "刷新令牌无效")
     return TokenOut(
-        access_token=create_access_token(user_id),
-        refresh_token=create_refresh_token(user_id),
+        access_token=create_access_token(user.id, user.auth_version or 0),
+        refresh_token=create_refresh_token(user.id, user.auth_version or 0),
     )
 
 

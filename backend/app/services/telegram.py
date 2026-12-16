@@ -6,6 +6,7 @@
 - HTTP 代理（proxy，如 http://127.0.0.1:7890）
 """
 import httpx
+from app import outbound
 
 DEFAULT_API_BASE = "https://api.telegram.org"
 
@@ -14,7 +15,7 @@ def _client(proxy: str | None) -> httpx.Client:
     kwargs = {"timeout": 15}
     if proxy:
         kwargs["proxy"] = proxy
-    return httpx.Client(**kwargs)
+    return outbound.client(**kwargs)
 
 
 def _url(api_base: str | None, token: str, method: str) -> str:
@@ -38,13 +39,17 @@ def send_message(
     api_base: str | None = None,
     proxy: str | None = None,
     parse_mode: str = "Markdown",
+    disable_web_page_preview: bool = False,
 ) -> dict:
     if not token:
         raise RuntimeError("未配置 Bot Token")
+    payload: dict = {"chat_id": chat_id, "text": text, "parse_mode": parse_mode}
+    if disable_web_page_preview:
+        payload["link_preview_options"] = {"is_disabled": True}
     with _client(proxy) as c:
         resp = c.post(
             _url(api_base, token, "sendMessage"),
-            json={"chat_id": chat_id, "text": text, "parse_mode": parse_mode},
+            json=payload,
         )
         resp.raise_for_status()
         return resp.json()

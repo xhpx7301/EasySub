@@ -22,7 +22,7 @@
     </aside>
 
     <main class="content">
-      <router-link v-if="updateInfo && updateInfo.update_available && !bannerDismissed" to="/settings" class="upd-banner" @click="dismissBanner">
+      <router-link v-if="updateInfo && updateInfo.enabled && updateInfo.update_available && !bannerDismissed" to="/settings" class="upd-banner" @click="dismissBanner">
         <span>🎉 {{ t('upd.banner', { v: updateInfo.latest }) }}</span>
         <a href="#" class="x" @click.prevent.stop="dismissBanner">✕</a>
       </router-link>
@@ -84,13 +84,13 @@ const updateInfo = ref(null)
 const bannerDismissed = ref(false)
 function dismissBanner() {
   bannerDismissed.value = true
-  try { sessionStorage.setItem('upd_dismissed', updateInfo.value?.latest || '1') } catch { /* ignore */ }
+  try { localStorage.setItem('upd_dismissed', updateInfo.value?.latest || '1') } catch { /* ignore */ }
 }
 onMounted(async () => {
   try {
     const { data } = await api.get('/api/system/version-check')
     updateInfo.value = data
-    if (sessionStorage.getItem('upd_dismissed') === (data.latest || '')) bannerDismissed.value = true
+    if (!data.enabled || localStorage.getItem('upd_dismissed') === (data.latest || '')) bannerDismissed.value = true
   } catch { /* ignore */ }
 })
 

@@ -12,11 +12,12 @@ from app.config import settings
 from app.database import get_db
 from app.deps import get_admin_user, get_current_user
 from app.models import Subscription, SystemSetting, User
-from app.schemas import RegistrationSettingsIn, ReminderScanTimeIn
+from app.schemas import RegistrationSettingsIn, ReminderScanTimeIn, UpdateCheckSettingsIn
 from app.services import scheduler
 from app.services.system_settings import (
     REGISTRATION_ENABLED_KEY,
     REQUIRE_ADMIN_APPROVAL_KEY,
+    UPDATE_CHECK_ENABLED_KEY,
     get_bool,
     set_bool,
 )
@@ -77,13 +78,63 @@ def _fetch_latest() -> dict:
 
 
 @router.get("/version-check")
-def version_check(refresh: bool = False, user: User = Depends(get_current_user)):
-    """检查是否有新版本（对比 GitHub 最新 tag）。结果缓存 6 小时。"""
+def version_check(
+    refresh: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """检查是否有新版本（对比 GitHub 最新 tag）。默认关闭，开启后结果缓存 6 小时。"""
+    enabled = get_bool(db, UPDATE_CHECK_ENABLED_KEY, settings.update_check_enabled)
+    if not enabled:
+        return {
+            "current": APP_VERSION,
+            "latest": None,
+            "update_available": False,
+            "enabled": False,
+            "release_url": f"https://github.com/{GITHUB_REPO}/releases",
+            "error": None,
+            "checked_at": datetime.now().isoformat(timespec="seconds"),
+        }
     now = time.monotonic()
     if refresh or not _ver_cache["data"] or (now - _ver_cache["at"]) > _VER_TTL:
         _ver_cache["data"] = _fetch_latest()
         _ver_cache["at"] = now
-    return {**_ver_cache["data"], "checked_at": datetime.now().isoformat(timespec="seconds")}
+    return {
+        **_ver_cache["data"],
+        "enabled": True,
+        "checked_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+@router.get("/update-check-settings")
+def get_update_check_settings(
+    user: User = Depends(get_admin_user),
+    db: Session = Depends(get_db),
+):
+    return {
+        "update_check_enabled": get_bool(
+            db, UPDATE_CHECK_ENABLED_KEY, settings.update_check_enabled
+        )
+    }
+
+
+@router.put("/update-check-settings")
+def update_update_check_settings(
+    payload: UpdateCheckSettingsIn,
+    user: User = Depends(get_admin_user),
+    db: Session = Depends(get_db),
+):
+    set_bool(db, UPDATE_CHECK_ENABLED_KEY, payload.update_check_enabled)
+    db.commit()
+    if not payload.update_check_enabled:
+        _ver_cache["at"] = 0.0
+        _ver_cache["data"] = None
+    activity.log(
+        "system.update_check_settings",
+        f"更新公告提醒已{'开启' if payload.update_check_enabled else '关闭'}",
+        user=user,
+    )
+    return {"update_check_enabled": payload.update_check_enabled}
 
 
 @router.get("/info")
@@ -102,6 +153,9 @@ def info(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         "server_time": datetime.now().isoformat(timespec="seconds"),
         "timezone": settings.tz,
         "reminder_scan_time": scheduler.reminder_scan_time(),
+        "update_check_enabled": get_bool(
+            db, UPDATE_CHECK_ENABLED_KEY, settings.update_check_enabled
+        ),
         "your_subscriptions": your_total,
         "your_active": your_active,
         "telegram_enabled": user.telegram_enabled,

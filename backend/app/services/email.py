@@ -7,6 +7,7 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 
+from app import outbound
 from app.config import settings
 
 
@@ -50,13 +51,13 @@ def send_code(to_email: str, code: str) -> None:
 def _deliver(msg: EmailMessage) -> None:
     if settings.smtp_tls:
         context = ssl.create_default_context()
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as s:
+        with outbound.CheckedSMTP(settings.smtp_host, settings.smtp_port, timeout=20) as s:
             s.starttls(context=context)
             if settings.smtp_user:
                 s.login(settings.smtp_user, settings.smtp_password)
             s.send_message(msg)
     else:
-        with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=20) as s:
+        with outbound.CheckedSMTPSSL(settings.smtp_host, settings.smtp_port, timeout=20) as s:
             if settings.smtp_user:
                 s.login(settings.smtp_user, settings.smtp_password)
             s.send_message(msg)

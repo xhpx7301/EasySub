@@ -23,6 +23,8 @@ class Settings(BaseSettings):
 
     # 提醒
     reminder_scan_time: str = "09:00"
+    update_check_enabled: bool = False        # 默认关闭更新公告提醒，可在管理员设置中按需开启
+    outbound_private_allowlist: str = ""      # 允许出站访问的私网 host:port 逗号分隔白名单
 
     # 注册审核 / 邮件（SMTP）
     require_admin_approval: bool = True       # 新用户注册需管理员审核

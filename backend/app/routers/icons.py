@@ -9,13 +9,13 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app import activity, database, icon_library
+from app import activity, database, icon_library, outbound
 from app.database import get_db
 from app.deps import get_admin_user, get_current_user
-from app.models import IconLibraryItem, User
+from app.models import IconLibraryItem, Subscription, User
 
 router = APIRouter(prefix="/api/icons", tags=["icons"])
 
@@ -78,6 +78,9 @@ def _contained(directory: str, name: str) -> str | None:
 
 class IconUrlIn(BaseModel):
     url: str
+    library_name: str | None = None
+    domain: str | None = None
+    category: str = "other"
 
 
 class IconItemIn(BaseModel):
@@ -85,8 +88,104 @@ class IconItemIn(BaseModel):
     domain: str | None = None
     category: str = "other"
     icon_url: str
+    slug: str | None = None
+    local_filename: str | None = None
     is_enabled: bool = True
     global_item: bool = False
+
+
+def _normalize_domain(raw: str | None) -> str | None:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    s = re.sub(r"^https?://", "", s, flags=re.IGNORECASE).strip("/")
+    return s[:255] or None
+
+
+def _sanitize_slug(raw: str) -> str:
+    s = (raw or "").strip()
+    if s.lower().endswith(".png"):
+        s = s[:-4]
+    s = re.sub(r"\s+", "-", s)
+    if not s or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}", s):
+        raise HTTPException(400, "图标标识仅支持字母、数字、点、下划线和短横线，且须以字母或数字开头")
+    return s
+
+
+def _local_filename_of(icon_url: str | None) -> str | None:
+    if not icon_url or not icon_url.startswith("/static/icons/"):
+        return None
+    name = icon_url[len("/static/icons/"):].split("?", 1)[0].strip()
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        return None
+    return name
+
+
+def _rename_local_file(old_url: str, desired_name: str) -> str:
+    old_name = _local_filename_of(old_url)
+    if not old_name:
+        raise HTTPException(400, "仅本地上传的图标文件支持重命名文件名")
+    old_path = _contained(UPLOAD_DIR, old_name)
+    if not old_path:
+        raise HTTPException(404, "原本地图标文件不存在")
+    old_ext = os.path.splitext(old_name)[1].lower()
+    raw = (desired_name or "").strip()
+    if "/" in raw or "\\" in raw or ".." in raw:
+        raise HTTPException(400, "文件名不能包含路径分隔符或 ..")
+    stem, ext = os.path.splitext(raw)
+    ext = ext.lower()
+    if not ext:
+        ext = old_ext or ".png"
+    elif ext not in ALLOWED:
+        raise HTTPException(400, f"不支持的图标扩展名：{ext}")
+    if not stem or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,95}", stem):
+        raise HTTPException(400, "文件名仅支持字母、数字、点、下划线和短横线，且须以字母或数字开头")
+    new_name = f"{stem}{ext}"
+    if new_name == old_name:
+        return old_url
+    root = os.path.realpath(UPLOAD_DIR)
+    new_path = os.path.realpath(os.path.join(root, new_name))
+    if os.path.commonpath([root, new_path]) != root:
+        raise HTTPException(400, "非法文件名")
+    if os.path.exists(new_path):
+        raise HTTPException(409, f"目标文件名「{new_name}」已存在，请换一个名称")
+    os.replace(old_path, new_path)
+    return f"/static/icons/{new_name}"
+
+
+def _sync_subscription_icons(
+    db: Session, old_urls: set[str], new_url: str, owner_user_id: int | None
+) -> int:
+    targets = {u for u in old_urls if u and u != new_url}
+    if not targets:
+        return 0
+    stmt = update(Subscription).where(Subscription.icon.in_(targets))
+    if owner_user_id is not None:
+        stmt = stmt.where(Subscription.user_id == owner_user_id)
+    res = db.execute(stmt.values(icon=new_url))
+    return int(res.rowcount or 0)
+
+
+def _cleanup_orphan_upload(db: Session, old_url: str | None) -> None:
+    fname = _local_filename_of(old_url)
+    if not fname:
+        return
+    used_by_lib = db.scalar(
+        select(func.count()).select_from(IconLibraryItem).where(IconLibraryItem.icon_url == old_url)
+    )
+    if used_by_lib:
+        return
+    used_by_sub = db.scalar(
+        select(func.count()).select_from(Subscription).where(Subscription.icon == old_url)
+    )
+    if used_by_sub:
+        return
+    path = _contained(UPLOAD_DIR, fname)
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _item_out(item: IconLibraryItem, user: User | None = None) -> dict:
@@ -100,6 +199,7 @@ def _item_out(item: IconLibraryItem, user: User | None = None) -> dict:
         "website": f"https://{item.domain}" if item.domain else "",
         "icon": item.icon_url,
         "icon_url": item.icon_url,
+        "local_filename": _local_filename_of(item.icon_url) or "",
         "is_global": item.user_id is None,
         "is_builtin": item.is_builtin,
         "is_enabled": item.is_enabled,
@@ -148,14 +248,18 @@ async def upload_icon(
 
 
 @router.post("/from-url")
-def import_from_url(payload: IconUrlIn, user: User = Depends(get_current_user)):
-    """从 URL 下载图标并保存到本地。"""
+def import_from_url(
+    payload: IconUrlIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """从 URL 下载图标并保存到本地；传入名称时同时保存到个人图标库。"""
     url = payload.url.strip()
     if not url.startswith(("http://", "https://")):
         raise HTTPException(400, "请输入 http(s) 图标地址")
     content = bytearray()
     try:
-        with httpx.Client(timeout=15, follow_redirects=True) as client:
+        with outbound.client(timeout=15, follow_redirects=True) as client:
             with client.stream("GET", url) as resp:
                 resp.raise_for_status()
                 ctype = resp.headers.get("content-type", "")
@@ -166,7 +270,7 @@ def import_from_url(payload: IconUrlIn, user: User = Depends(get_current_user)):
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"下载失败：{type(e).__name__}")
+        raise HTTPException(502, outbound.error_summary(e))
     ext = {
         "image/png": ".png",
         "image/jpeg": ".jpg",
@@ -175,14 +279,33 @@ def import_from_url(payload: IconUrlIn, user: User = Depends(get_current_user)):
         "image/svg+xml": ".svg",
         "image/x-icon": ".ico",
         "image/vnd.microsoft.icon": ".ico",
-    }.get(ctype.split(";")[0].strip(), os.path.splitext(url)[1].lower() or ".png")
+    }.get(ctype.split(";")[0].strip(), os.path.splitext(url.split("?", 1)[0])[1].lower() or ".png")
     if ext not in ALLOWED:
         ext = ".png"
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     name = f"{user.id}_{uuid.uuid4().hex}{ext}"
     with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
         f.write(bytes(content))
-    return {"url": f"/static/icons/{name}"}
+    saved_url = f"/static/icons/{name}"
+
+    item = None
+    display_name = (payload.library_name or "").strip()
+    if display_name:
+        item = IconLibraryItem(
+            user_id=user.id,
+            slug=f"custom-{user.id}-{uuid.uuid4().hex}",
+            name=display_name[:128],
+            domain=_normalize_domain(payload.domain),
+            category=(payload.category or "other").strip()[:64] or "other",
+            icon_url=saved_url,
+            is_builtin=False,
+            is_enabled=True,
+        )
+        db.add(item)
+        db.commit()
+        db.refresh(item)
+        activity.log("icon.create", f"从 URL 新增个人图标「{item.name}」", user=user)
+    return {"url": saved_url, "item": _item_out(item, user) if item else None}
 
 
 @router.get("/library")
@@ -226,12 +349,19 @@ def create_library_item(
         raise HTTPException(400, "名称和图标地址不能为空")
     if payload.global_item and not user.is_admin:
         raise HTTPException(403, "只有管理员可以新增全局图标")
-    slug = f"custom-{user.id}-{uuid.uuid4().hex}"
+    if payload.slug and payload.slug.strip():
+        slug = _sanitize_slug(payload.slug)
+        if db.scalar(select(IconLibraryItem).where(IconLibraryItem.slug == slug)):
+            raise HTTPException(409, f"图标标识「{slug}」已存在")
+    else:
+        slug = f"custom-{user.id}-{uuid.uuid4().hex}"
+    if payload.local_filename and payload.local_filename.strip() and _local_filename_of(icon_url):
+        icon_url = _rename_local_file(icon_url, payload.local_filename)
     row = IconLibraryItem(
         user_id=None if payload.global_item else user.id,
         slug=slug,
         name=name[:128],
-        domain=(payload.domain or "").strip()[:255] or None,
+        domain=_normalize_domain(payload.domain),
         category=(payload.category or "other").strip()[:64] or "other",
         icon_url=icon_url[:512],
         is_builtin=False,
@@ -254,20 +384,67 @@ def update_library_item(
     row = db.get(IconLibraryItem, item_id)
     if not row or (row.user_id is not None and row.user_id != user.id) or (row.user_id is None and not user.is_admin):
         raise HTTPException(404, "图标不存在或无权修改")
-    if payload.global_item != (row.user_id is None):
-        raise HTTPException(400, "不能在编辑时切换图标归属")
+    if payload.global_item != (row.user_id is None) and not user.is_admin:
+        raise HTTPException(403, "只有管理员可以切换图标归属")
+
     name = payload.name.strip()
     icon_url = payload.icon_url.strip()
     if not name or not icon_url:
         raise HTTPException(400, "名称和图标地址不能为空")
+
+    was_global = row.user_id is None
+    old_slug = row.slug
+    old_icon_url = row.icon_url
+    old_lib_url = f"/api/icons/library/{old_slug}.png"
+
+    new_slug = old_slug
+    if payload.slug is not None and payload.slug.strip() and payload.slug.strip() != old_slug:
+        new_slug = _sanitize_slug(payload.slug)
+        conflict = db.scalar(
+            select(IconLibraryItem).where(
+                IconLibraryItem.slug == new_slug, IconLibraryItem.id != row.id
+            )
+        )
+        if conflict:
+            raise HTTPException(409, f"图标标识「{new_slug}」已存在")
+        if icon_url == old_lib_url:
+            icon_url = f"/api/icons/library/{new_slug}.png"
+
+    renamed_in_place = False
+    if (
+        payload.local_filename is not None
+        and payload.local_filename.strip()
+        and _local_filename_of(icon_url)
+        and payload.local_filename.strip() != _local_filename_of(icon_url)
+    ):
+        icon_url = _rename_local_file(icon_url, payload.local_filename)
+        renamed_in_place = True
+
+    row.slug = new_slug
     row.name = name[:128]
-    row.domain = (payload.domain or "").strip()[:255] or None
+    row.domain = _normalize_domain(payload.domain)
     row.category = (payload.category or "other").strip()[:64] or "other"
     row.icon_url = icon_url[:512]
     row.is_enabled = payload.is_enabled
+    if user.is_admin:
+        row.user_id = None if payload.global_item else user.id
+
+    old_urls = {old_icon_url}
+    if new_slug != old_slug:
+        old_urls.add(old_lib_url)
+    sync_owner = None if (was_global or row.user_id is None) else row.user_id
+    updated_subs = _sync_subscription_icons(db, old_urls, row.icon_url, sync_owner)
     db.commit()
-    activity.log("icon.update", f"更新图标「{row.name}」", user=user)
-    return _item_out(row, user)
+
+    if not renamed_in_place and old_icon_url != row.icon_url:
+        _cleanup_orphan_upload(db, old_icon_url)
+
+    activity.log(
+        "icon.update",
+        f"更新图标「{row.name}」" + (f"（同步 {updated_subs} 个订阅）" if updated_subs else ""),
+        user=user,
+    )
+    return {**_item_out(row, user), "updated_subscriptions": updated_subs}
 
 
 @router.delete("/manage/{item_id}")
@@ -276,8 +453,10 @@ def delete_library_item(item_id: int, user: User = Depends(get_current_user), db
     if not row or (row.user_id is not None and row.user_id != user.id) or (row.user_id is None and not user.is_admin):
         raise HTTPException(404, "图标不存在或无权删除")
     name = row.name
+    old_icon_url = row.icon_url
     db.delete(row)
     db.commit()
+    _cleanup_orphan_upload(db, old_icon_url)
     activity.log("icon.delete", f"删除图标「{name}」", user=user, level="warn")
     return {"ok": True}
 
@@ -304,18 +483,26 @@ def library_icon(slug: str):
     ):
         return RedirectResponse(db_row.icon_url)
 
-    vector = safe.removesuffix(".png") + ".svg"
-    for directory in BUNDLED_DIRS:
-        found = _contained(directory, vector)
-        if found:
-            return FileResponse(found, media_type="image/svg+xml", headers=SVG_IMAGE_HEADERS)
-        found = _contained(directory, safe)
-        if found:
-            return FileResponse(found)
+    candidates = [safe]
+    if db_row and db_row.domain:
+        domain_file = f"{icon_library._slug(db_row.domain)}.png"
+        if domain_file not in candidates:
+            candidates.append(domain_file)
 
-    cached = _contained(LIBRARY_DIR, safe)
-    if cached:
-        return FileResponse(cached)
+    for cand in candidates:
+        vector = cand.removesuffix(".png") + ".svg"
+        for directory in BUNDLED_DIRS:
+            found = _contained(directory, vector)
+            if found:
+                return FileResponse(found, media_type="image/svg+xml", headers=SVG_IMAGE_HEADERS)
+            found = _contained(directory, cand)
+            if found:
+                return FileResponse(found)
+
+    for cand in candidates:
+        cached = _contained(LIBRARY_DIR, cand)
+        if cached:
+            return FileResponse(cached)
 
     domain = (db_row.domain if db_row else None) or icon_library.domain_for_slug(safe)
     if not domain:
