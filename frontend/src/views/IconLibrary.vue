@@ -49,16 +49,16 @@
         <select v-model="form.category">
           <option v-for="c in categories" :key="c.key" :value="c.key">{{ c.label }}</option>
         </select>
-        <div class="label-row">
-          <label>{{ t('icons.iconUrl') }}</label>
-          <button v-if="editing" type="button" class="btn ghost xs" @click="openRename(editing)">
+        <label>{{ t('icons.iconUrl') }}</label>
+        <div class="icon-inline-row">
+          <input v-model="form.icon_url" placeholder="/static/icons/... or https://..." />
+          <button v-if="editing" type="button" class="btn ghost icon-inline-btn" @click="openRename(editing)">
             {{ t('icons.rename') }}
           </button>
         </div>
-        <input v-model="form.icon_url" placeholder="/static/icons/... or https://..." />
-        <div class="row icon-import-row">
+        <div class="icon-inline-row icon-import-row">
           <input v-model="remoteUrl" :placeholder="t('icons.importUrlPh')" />
-          <button type="button" class="btn ghost sm" :disabled="importing || !remoteUrl.trim()" @click="importUrl">
+          <button type="button" class="btn ghost icon-inline-btn" :disabled="importing || !remoteUrl.trim()" @click="importUrl">
             {{ t('icons.importUrlBtn') }}
           </button>
         </div>
@@ -352,9 +352,11 @@ onMounted(load)
 .tag.global { background: var(--primary-soft); color: var(--primary); }
 .tag.personal { background: var(--surface-2); color: var(--text-soft); }
 .icon-form { max-width: 540px; }
-.label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
-.label-row label { margin: 0; }
-.btn.xs { padding: 3px 9px; font-size: 12px; }
+.icon-inline-row { display: flex; align-items: stretch; gap: 8px; }
+.icon-inline-row input { flex: 1; min-width: 0; }
+.icon-inline-btn { flex-shrink: 0; min-width: 96px; padding: 0 14px; font-size: 13px; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; }
+.icon-import-row { margin-top: 8px; }
 :deep(.rename-mask) { z-index: 110; }
 .rename-modal { max-width: 440px; }
 .rename-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
@@ -363,8 +365,6 @@ onMounted(load)
 .rename-hint { display: block; font-size: 12px; margin-top: 3px; }
 .rename-preview { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); font-size: 12px; word-break: break-all; }
 .rename-preview code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.icon-import-row { align-items: center; gap: 8px; margin-top: 8px; }
-.icon-import-row input { flex: 1; min-width: 0; }
 .local-rename-box { margin-top: 8px; }
 .local-rename-box small { display: block; font-size: 12px; margin-top: 3px; }
 .icon-upload-row { align-items: center; gap: 10px; margin: 10px 0 12px; }
